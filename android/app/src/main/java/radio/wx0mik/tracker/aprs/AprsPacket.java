@@ -51,12 +51,7 @@ public final class AprsPacket {
         if (!(Math.abs(lon) <= 180.0)) {
             throw new IllegalArgumentException("Longitude must be between -180 and 180");
         }
-        if (!isValidSymbolTable(symbolTable)) {
-            throw new IllegalArgumentException("Symbol table must be '/', '\\', 0-9 or A-Z");
-        }
-        if (symbolCode < '!' || symbolCode > '~') {
-            throw new IllegalArgumentException("Symbol code must be a printable character");
-        }
+        requireValidSymbol(symbolTable, symbolCode);
 
         return callsign + ">" + TOCALL + "," + PATH + ":!"
                 + coordinate(lat, 2, 'N', 'S')
@@ -69,16 +64,36 @@ public final class AprsPacket {
     /** Builds the APRS-IS login line, without a trailing CR/LF. */
     public static String loginLine(String callsign, String passcode, String software, String version) {
         String normalized = normalizeCallsign(callsign);
-        if (passcode == null || !PASSCODE.matcher(passcode).matches()) {
-            throw new IllegalArgumentException("Passcode must be 1 to 5 digits");
-        }
-        int code = Integer.parseInt(passcode);
-        if (code > MAX_PASSCODE) {
-            throw new IllegalArgumentException("Passcode must be between 0 and " + MAX_PASSCODE);
-        }
+        String code = normalizePasscode(passcode);
         requireToken(software, "Software name");
         requireToken(version, "Software version");
         return "user " + normalized + " pass " + code + " vers " + software + " " + version;
+    }
+
+    /**
+     * Validates an APRS-IS passcode (0 to 32767; -1 is receive-only and refused) and returns it
+     * without whitespace or leading zeros.
+     */
+    public static String normalizePasscode(String passcode) {
+        String trimmed = passcode == null ? "" : passcode.trim();
+        if (!PASSCODE.matcher(trimmed).matches()) {
+            throw new IllegalArgumentException("Passcode must be 1 to 5 digits");
+        }
+        int code = Integer.parseInt(trimmed);
+        if (code > MAX_PASSCODE) {
+            throw new IllegalArgumentException("Passcode must be between 0 and " + MAX_PASSCODE);
+        }
+        return String.valueOf(code);
+    }
+
+    /** Validates an APRS symbol table identifier and symbol code. */
+    public static void requireValidSymbol(char symbolTable, char symbolCode) {
+        if (!isValidSymbolTable(symbolTable)) {
+            throw new IllegalArgumentException("Symbol table must be '/', '\\', 0-9 or A-Z");
+        }
+        if (symbolCode < '!' || symbolCode > '~') {
+            throw new IllegalArgumentException("Symbol code must be a printable character");
+        }
     }
 
     private static boolean isValidSymbolTable(char c) {
