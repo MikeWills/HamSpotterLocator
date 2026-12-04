@@ -461,6 +461,9 @@
   .tp-sn-who { font-size: 15px; font-weight: 600; color: #2D3748; }
   .tp-link { background: none; border: none; color: #1565C0; font-size: 14px; font-weight: 700; cursor: pointer; padding: 6px 0; }
   #tpSnLoggedOut[hidden], #tpSnLoggedIn[hidden] { display: none; }
+  .tp-help h4 { margin: 14px 0 4px; font-size: 14px; color: #2D3748; }
+  .tp-help p, .tp-help li { font-size: 14px; line-height: 1.5; color: #4A5568; margin: 0 0 6px; }
+  .tp-help ol, .tp-help ul { margin: 0 0 6px; padding-left: 22px; }
 </style>
 </head>
 <body>
@@ -532,6 +535,35 @@
         <div class="tp-hint">Your password is used once to log in and is never stored. Your marker may linger on the Spotter Network map for about 3 hours after you stop.</div>
       </div>
     </details>
+    <details id="tpHelp" class="tp-details tp-help">
+      <summary>Help</summary>
+      <div id="tpHelpStart">
+        <h4>Getting started</h4>
+        <ol>
+          <li>Open &ldquo;Broadcast settings&rdquo;, enter your callsign with an SSID (for example WX0MIK-2) and your APRS-IS passcode, then tap Save settings.</li>
+          <li>Optional: log in to Spotter Network under &ldquo;Spotter Network account&rdquo;, then tick the Spotter Network box.</li>
+          <li>Tap the big button. Allow location and notifications when Android asks.</li>
+          <li>Tap &ldquo;Allow location all the time&rdquo; and choose &ldquo;Allow all the time&rdquo;, so Android can restart tracking if it stops the app.</li>
+        </ol>
+        <p>Tick or untick APRS-IS and Spotter Network at any time. While broadcasting, the change applies right away.</p>
+      </div>
+      <div id="tpHelpPasscode">
+        <h4>APRS-IS passcode</h4>
+        <p>The passcode is a number worked out from your callsign (without the SSID). It only lets you send positions under that callsign. It is not the password for any website or account. If you do not have yours, look up an APRS-IS passcode generator for your callsign.</p>
+      </div>
+      <div id="tpHelpBattery">
+        <h4>Keeping it running</h4>
+        <p>Some phones stop background apps to save battery. On a Samsung phone, open Settings, then Apps, then Ham Spotter Locator, then Battery, and choose Unrestricted. Leave the &ldquo;BROADCASTING&rdquo; notification alone: Android needs it to let the app keep tracking.</p>
+      </div>
+      <div id="tpHelpStop">
+        <h4>Stopping</h4>
+        <p>Tap the big toggle, or tap Stop on the &ldquo;BROADCASTING&rdquo; notification. Sending stops at once. Your last position can stay visible for a while: on Spotter Network the marker may linger for about 3 hours, and APRS maps keep the last packet for a time.</p>
+      </div>
+      <div id="tpHelpPrivacy">
+        <h4>Privacy</h4>
+        <p>APRS-IS and Spotter Network are public. Anyone can see where you are while you broadcast. Your position goes only to the services you have ticked, straight from your phone. Your Spotter Network password is never stored, and your APRS passcode and Spotter Network application ID are kept encrypted on this phone. The page&rsquo;s road and city lookups still use OpenStreetMap services, as on the website.</p>
+      </div>
+    </details>
   </section>
 
   <div class="card-primary">
@@ -598,7 +630,7 @@
 
 </main>
 
-<footer>WX0MIK &nbsp;&middot;&nbsp; Ham Spotter Locator &nbsp;&middot;&nbsp; OpenStreetMap / Nominatim / Overpass &nbsp;&middot;&nbsp; <a href="https://github.com/MikeWills/HamSpotterLocator" target="_blank" style="color:#A0AEC0;">GitHub</a> &nbsp;&middot;&nbsp; v1.11 (2026-12-04)</footer>
+<footer>WX0MIK &nbsp;&middot;&nbsp; Ham Spotter Locator &nbsp;&middot;&nbsp; OpenStreetMap / Nominatim / Overpass &nbsp;&middot;&nbsp; <a href="https://github.com/MikeWills/HamSpotterLocator" target="_blank" style="color:#A0AEC0;">GitHub</a> &nbsp;&middot;&nbsp; v1.12 (2026-12-04)</footer>
 
 <script>
 // =====================================================

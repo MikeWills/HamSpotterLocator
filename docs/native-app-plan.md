@@ -138,7 +138,7 @@ index.html (panel)  <-- Capacitor bridge -->  TrackerPlugin (UI process)
 - Java (JUnit, JVM): 158 tests. APRS packet and login formatting, the APRS-IS client against a fake
   TCP server, beacon schedule, settings validation, the file store, the SN client against a fake
   HTTP server, SN position clamping. Run: `cd android && ./gradlew :app:testDebugUnitTest`.
-- JavaScript (node:test + jsdom): 56 tests for the panel with a mocked plugin. Run: `npm test`.
+- JavaScript (node:test + jsdom): 64 tests for the panel (including the built-in help) with a mocked plugin. Run: `npm test`.
 - Not covered by automated tests (checked on the device by hand): the service, the plugin, permissions,
   Doze behavior, sticky restart, and the live network calls.
 - Build: `npm run sync` copies `index.html` into the app, then `cd android && ./gradlew :app:assembleDebug`.

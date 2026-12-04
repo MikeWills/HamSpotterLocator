@@ -652,3 +652,65 @@ test('an older plugin without Spotter Network fields still works', async () => {
   assert.equal(w.document.getElementById('tpSnOn').disabled, true);
   assert.equal(w.document.getElementById('tpError').hidden, true);
 });
+
+// ---- built-in help ------------------------------------------------------------
+
+test('help is part of the panel and collapsed by default', async () => {
+  const { $ } = await ready();
+  assert.ok($('tpHelp'), 'expected <details id="tpHelp">');
+  assert.equal($('tpHelp').tagName, 'DETAILS');
+  assert.equal($('tpHelp').open, false);
+  assert.match($('tpHelp').querySelector('summary').textContent, /help/i);
+  assert.ok($('trackerPanel').contains($('tpHelp')));
+});
+
+test('help has a section for each topic', async () => {
+  const { $ } = await ready();
+  for (const id of ['tpHelpStart', 'tpHelpPasscode', 'tpHelpBattery', 'tpHelpStop', 'tpHelpPrivacy']) {
+    assert.ok($(id), `missing help section ${id}`);
+    assert.ok($(id).textContent.trim().length > 40, `${id} is too short`);
+  }
+});
+
+test('getting started is a short numbered list', async () => {
+  const { $ } = await ready();
+  const steps = $('tpHelpStart').querySelectorAll('ol > li');
+  assert.ok(steps.length >= 3 && steps.length <= 6, `expected 3 to 6 steps, got ${steps.length}`);
+  assert.match($('tpHelpStart').textContent, /all the time/i);
+});
+
+test('passcode help says it comes from the callsign and is not a website password', async () => {
+  const { $ } = await ready();
+  const text = $('tpHelpPasscode').textContent;
+  assert.match(text, /callsign/i);
+  assert.match(text, /not .*password/i);
+});
+
+test('battery help tells Samsung users to choose Unrestricted', async () => {
+  const { $ } = await ready();
+  assert.match($('tpHelpBattery').textContent, /Unrestricted/);
+  assert.match($('tpHelpBattery').textContent, /Samsung/);
+});
+
+test('stopping help covers the toggle, the notification, and the lingering marker', async () => {
+  const { $ } = await ready();
+  const text = $('tpHelpStop').textContent;
+  assert.match(text, /toggle/i);
+  assert.match(text, /notification/i);
+  assert.match(text, /linger/i);
+});
+
+test('privacy help says the position is public and where it goes', async () => {
+  const { $ } = await ready();
+  const text = $('tpHelpPrivacy').textContent;
+  assert.match(text, /public/i);
+  assert.match(text, /APRS-IS/);
+  assert.match(text, /Spotter Network/);
+  assert.match(text, /never stored|not stored/i);
+});
+
+test('help is plain text with no links or scripts', async () => {
+  const { $ } = await ready();
+  assert.equal($('tpHelp').querySelector('a'), null);
+  assert.equal($('tpHelp').querySelector('script'), null);
+});
