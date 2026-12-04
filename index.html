@@ -390,6 +390,67 @@
     max-width: 480px;
     margin: 0 auto;
   }
+
+  /* ---- Native app: broadcast panel (hidden on the normal website) ---- */
+  .tp-card[hidden] { display: none; }
+  .tp-toggle {
+    width: 100%;
+    min-height: 72px;
+    border: none;
+    border-radius: 12px;
+    font-size: 19px;
+    font-weight: 800;
+    letter-spacing: 0.03em;
+    background: #E2E8F0;
+    color: #2D3748;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .tp-toggle.on { background: #C62828; color: #fff; }
+  .tp-toggle:disabled { opacity: 0.6; }
+  .tp-status { margin-top: 10px; font-size: 15px; color: #4A5568; font-weight: 500; }
+  .tp-error {
+    margin-top: 10px;
+    background: #FFF5F5;
+    border: 1.5px solid #FEB2B2;
+    border-radius: 10px;
+    padding: 10px 12px;
+    font-size: 14px;
+    color: #C53030;
+    font-weight: 500;
+    line-height: 1.4;
+  }
+  .tp-error[hidden], .tp-note[hidden] { display: none; }
+  .tp-note { margin-top: 8px; font-size: 14px; color: #2F855A; font-weight: 600; }
+  .tp-details { margin-top: 14px; }
+  .tp-details summary { font-size: 14px; font-weight: 700; color: #1565C0; cursor: pointer; padding: 6px 0; }
+  .tp-form { display: flex; flex-direction: column; gap: 6px; padding-top: 6px; }
+  .tp-form label { font-size: 12px; font-weight: 700; color: #4A5568; margin-top: 6px; }
+  .tp-form input, .tp-form select {
+    width: 100%;
+    font-size: 16px;
+    padding: 10px 12px;
+    border: 1.5px solid #CBD5E0;
+    border-radius: 8px;
+    background: #fff;
+    color: #1A202C;
+  }
+  .tp-row { display: flex; gap: 8px; }
+  .tp-row input:first-child { flex: 1; }
+  .tp-row input.tp-port { width: 110px; flex: none; }
+  .tp-row input.tp-symbol { width: 64px; flex: none; text-align: center; }
+  .tp-save {
+    margin-top: 10px;
+    padding: 12px;
+    border: none;
+    border-radius: 10px;
+    background: #1565C0;
+    color: #fff;
+    font-size: 16px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .tp-save:disabled { opacity: 0.6; }
 </style>
 </head>
 <body>
@@ -409,6 +470,39 @@
 <main>
 
   <div class="error-banner" id="errorBanner"></div>
+
+  <!-- Shown only inside the native Android app, where the Tracker plugin exists. -->
+  <section id="trackerPanel" class="card tp-card" hidden>
+    <div class="card-label" style="color:#C62828;">&#x1F4E1; Broadcast my position (APRS-IS)</div>
+    <button id="tpToggle" class="tp-toggle" type="button" aria-pressed="false">BROADCAST OFF &mdash; tap to start</button>
+    <div id="tpStatus" class="tp-status" aria-live="polite">Not broadcasting</div>
+    <div id="tpError" class="tp-error" role="alert" hidden></div>
+    <details class="tp-details">
+      <summary>Broadcast settings</summary>
+      <div class="tp-form">
+        <label for="tpCallsign">Callsign-SSID</label>
+        <input id="tpCallsign" type="text" autocapitalize="characters" autocomplete="off" spellcheck="false" maxlength="9" placeholder="for example WX0MIK-2">
+        <label for="tpPasscode">APRS-IS passcode</label>
+        <input id="tpPasscode" type="password" autocomplete="off" inputmode="numeric" maxlength="5" placeholder="Your APRS-IS passcode">
+        <label for="tpHost">Server and port</label>
+        <div class="tp-row">
+          <input id="tpHost" type="text" autocomplete="off" spellcheck="false" placeholder="rotate.aprs2.net">
+          <input id="tpPort" class="tp-port" type="number" inputmode="numeric" min="1" max="65535" placeholder="14580">
+        </div>
+        <label for="tpSymbolTable">Map symbol (table and code)</label>
+        <div class="tp-row">
+          <input id="tpSymbolTable" class="tp-symbol" type="text" autocomplete="off" spellcheck="false" maxlength="1" placeholder="/">
+          <input id="tpSymbolCode" class="tp-symbol" type="text" autocomplete="off" spellcheck="false" maxlength="1" placeholder="&gt;">
+        </div>
+        <label for="tpComment">Comment (up to 43 characters)</label>
+        <input id="tpComment" type="text" autocomplete="off" maxlength="43" placeholder="SKYWARN spotter">
+        <label for="tpInterval">Send every</label>
+        <select id="tpInterval"></select>
+        <button id="tpSave" class="tp-save" type="button">Save settings</button>
+        <div id="tpSaveMsg" class="tp-note" hidden>Settings saved</div>
+      </div>
+    </details>
+  </section>
 
   <div class="card-primary">
     <div class="card-label">&#x1F4CD; Nearest Intersection / Road</div>
@@ -474,7 +568,7 @@
 
 </main>
 
-<footer>WX0MIK &nbsp;&middot;&nbsp; Ham Spotter Locator &nbsp;&middot;&nbsp; OpenStreetMap / Nominatim / Overpass &nbsp;&middot;&nbsp; <a href="https://github.com/MikeWills/HamSpotterLocator" target="_blank" style="color:#A0AEC0;">GitHub</a> &nbsp;&middot;&nbsp; v1.8 (2026-05-20)</footer>
+<footer>WX0MIK &nbsp;&middot;&nbsp; Ham Spotter Locator &nbsp;&middot;&nbsp; OpenStreetMap / Nominatim / Overpass &nbsp;&middot;&nbsp; <a href="https://github.com/MikeWills/HamSpotterLocator" target="_blank" style="color:#A0AEC0;">GitHub</a> &nbsp;&middot;&nbsp; v1.9 (2026-12-04)</footer>
 
 <script>
 // =====================================================
@@ -815,6 +909,207 @@ if (!navigator.geolocation) {
   });
   startAutoRefresh();
 }
+</script>
+<script id="trackerPanelScript">
+// =====================================================
+// Native app "Broadcast" panel. Only active inside the Android app, where the
+// Capacitor "Tracker" plugin exists; on the normal website it stays hidden.
+// All text from the plugin is inserted with textContent / .value, never as HTML.
+// =====================================================
+(function () {
+  'use strict';
+
+  var POLL_MS = 5000;
+
+  function fmtTime(ms) {
+    return new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  }
+
+  function errMsg(e) {
+    return (e && e.message) ? e.message : String(e || 'Something went wrong');
+  }
+
+  function init(doc, plugin, opts) {
+    opts = opts || {};
+    var setIntervalFn = opts.setInterval || function (fn, ms) { return window.setInterval(fn, ms); };
+    var $ = function (id) { return doc.getElementById(id); };
+    var panel = $('trackerPanel');
+    var toggle = $('tpToggle');
+    var statusEl = $('tpStatus');
+    var errorEl = $('tpError');
+    var saveBtn = $('tpSave');
+    var saveMsg = $('tpSaveMsg');
+
+    var lastState = null;
+    var localError = null;
+    var busy = false;
+
+    function setBusy(value) {
+      busy = value;
+      toggle.disabled = value;
+      saveBtn.disabled = value;
+    }
+
+    function fillForm(state) {
+      var s = state.settings || {};
+      $('tpCallsign').value = s.callsign || '';
+      $('tpHost').value = s.host || '';
+      $('tpPort').value = s.port != null ? String(s.port) : '';
+      $('tpSymbolTable').value = s.symbolTable || '';
+      $('tpSymbolCode').value = s.symbolCode || '';
+      $('tpComment').value = s.comment || '';
+      var select = $('tpInterval');
+      select.textContent = '';
+      (state.allowedIntervals || []).forEach(function (minutes) {
+        var option = doc.createElement('option');
+        option.value = String(minutes);
+        option.textContent = minutes + (minutes === 1 ? ' minute' : ' minutes');
+        select.appendChild(option);
+      });
+      select.value = String(s.intervalMinutes);
+      setPasscodePlaceholder(state);
+    }
+
+    function setPasscodePlaceholder(state) {
+      var stored = state.settings && state.settings.passcodeSet;
+      $('tpPasscode').placeholder = stored ? 'Saved. Leave blank to keep it' : 'Your APRS-IS passcode';
+    }
+
+    function readForm() {
+      var values = {
+        callsign: $('tpCallsign').value.trim(),
+        host: $('tpHost').value.trim(),
+        symbolTable: $('tpSymbolTable').value,
+        symbolCode: $('tpSymbolCode').value,
+        comment: $('tpComment').value
+      };
+      var port = parseInt($('tpPort').value, 10);
+      if (isFinite(port)) { values.port = port; }
+      var interval = parseInt($('tpInterval').value, 10);
+      if (isFinite(interval)) { values.intervalMinutes = interval; }
+      var passcode = $('tpPasscode').value.trim();
+      if (passcode) { values.passcode = passcode; }
+      return values;
+    }
+
+    function render(state) {
+      var status = state.status || {};
+      var running = !!status.running;
+      toggle.textContent = running ? 'BROADCASTING — tap to stop' : 'BROADCAST OFF — tap to start';
+      toggle.setAttribute('aria-pressed', running ? 'true' : 'false');
+      toggle.classList.toggle('on', running);
+
+      var text;
+      if (running) {
+        text = status.lastSentAt > 0
+          ? 'Last sent ' + fmtTime(status.lastSentAt) + ' · next about ' + fmtTime(status.nextSendAt)
+          : 'Waiting for the first GPS fix...';
+      } else {
+        text = 'Not broadcasting' + (status.lastSentAt > 0 ? ' · last sent ' + fmtTime(status.lastSentAt) : '');
+      }
+      statusEl.textContent = text;
+
+      var message = localError || status.lastError;
+      errorEl.textContent = message || '';
+      errorEl.hidden = !message;
+    }
+
+    function accept(state) {
+      lastState = state;
+      setPasscodePlaceholder(state);
+      render(state);
+    }
+
+    async function saveForm() {
+      var state = await plugin.saveSettings(readForm());
+      $('tpPasscode').value = '';
+      return state;
+    }
+
+    async function onToggle() {
+      if (busy) { return; }
+      setBusy(true);
+      localError = null;
+      saveMsg.hidden = true;
+      try {
+        var running = lastState && lastState.status && lastState.status.running;
+        if (running) {
+          accept(await plugin.stop());
+        } else {
+          await saveForm();
+          accept(await plugin.start());
+        }
+      } catch (e) {
+        localError = errMsg(e);
+        render(lastState || { status: {} });
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    async function onSave() {
+      if (busy) { return; }
+      setBusy(true);
+      localError = null;
+      saveMsg.hidden = true;
+      try {
+        accept(await saveForm());
+        saveMsg.hidden = false;
+      } catch (e) {
+        localError = errMsg(e);
+        render(lastState || { status: {} });
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    function poll() {
+      if (busy) { return; }
+      plugin.getState().then(function (state) {
+        lastState = state;
+        render(state);
+      }).catch(function () { /* keep showing the last known state */ });
+    }
+
+    toggle.addEventListener('click', onToggle);
+    saveBtn.addEventListener('click', onSave);
+
+    return plugin.getState().then(function (state) {
+      fillForm(state);
+      accept(state);
+      setIntervalFn(poll, POLL_MS);
+    }).catch(function (e) {
+      localError = errMsg(e);
+      render({ status: {} });
+    }).then(function () {
+      panel.hidden = false;
+    });
+  }
+
+  function showUnavailable(doc) {
+    var message = 'The Tracker plugin is not available in this app build.';
+    doc.getElementById('tpError').textContent = message;
+    doc.getElementById('tpError').hidden = false;
+    doc.getElementById('tpStatus').textContent = 'Broadcasting is unavailable';
+    doc.getElementById('tpToggle').disabled = true;
+    doc.getElementById('tpSave').disabled = true;
+    doc.getElementById('trackerPanel').hidden = false;
+    return Promise.resolve();
+  }
+
+  window.TrackerPanel = { init: init };
+
+  var cap = window.Capacitor;
+  if (cap && typeof cap.isNativePlatform === 'function' && cap.isNativePlatform()) {
+    // In a bundler-free page the Android bridge exposes plugins as Capacitor.Plugins.<Name>;
+    // registerPlugin only exists when the Capacitor JS runtime is bundled.
+    var plugin = cap.Plugins && cap.Plugins.Tracker;
+    if (!plugin && typeof cap.registerPlugin === 'function') {
+      plugin = cap.registerPlugin('Tracker');
+    }
+    window.TrackerPanel.ready = plugin ? init(document, plugin) : showUnavailable(document);
+  }
+})();
 </script>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous"></script>
 </body>
