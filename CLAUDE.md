@@ -3,6 +3,9 @@
 ## Project Overview
 A mobile-optimized single-page web app for SKYWARN storm spotters to report their GPS position. All code lives in a single `index.html` file.
 
+## Planned: native always-on app
+Android/iOS background tracking to APRS-IS and Spotter Network. Plan, decisions and verified SN API notes: `docs/native-app-plan.md`.
+
 ## Deployment
 - Hosted at `tracker.wx0mik.radio` on a DigitalOcean VPS (Ubuntu, Apache)
 - Deploy path: `/mnt/volume_nyc3_01/www/tracker.wx0mik.radio/`
