@@ -33,7 +33,7 @@ function baseState(overrides = {}) {
       ...(overrides.settings || {}),
     },
     status: { running: false, lastSentAt: -1, nextSendAt: -1, lastError: null, ...(overrides.status || {}) },
-    permissions: { location: 'granted', notifications: 'granted' },
+    permissions: { location: 'granted', notifications: 'granted', backgroundLocation: 'granted', ...(overrides.permissions || {}) },
     allowedIntervals: [1, 2, 5, 10, 15],
   };
 }
@@ -55,6 +55,12 @@ function makePlugin(stateOverrides = {}, behaviour = {}) {
     plugin.calls.push(['start']);
     if (behaviour.start) await behaviour.start();
     plugin.state.status.running = true;
+    return snapshot();
+  };
+  plugin.requestBackgroundLocation = async () => {
+    plugin.calls.push(['requestBackgroundLocation']);
+    if (behaviour.requestBackground) await behaviour.requestBackground();
+    plugin.state.permissions.backgroundLocation = 'granted';
     return snapshot();
   };
   plugin.stop = async () => {
@@ -393,4 +399,57 @@ test('saved comment is inserted as a value, never as HTML', async () => {
   const { $ } = await ready({ settings: { comment: '"><img src=x>' } });
   assert.equal($('tpComment').value, '"><img src=x>');
   assert.equal($('trackerPanel').querySelector('img'), null);
+});
+
+// ---- "Allow all the time" prompt ---------------------------------------------
+
+test('hint and button are hidden when location is allowed all the time', async () => {
+  const { $ } = await ready();
+  assert.equal($('tpBackground').hidden, true);
+});
+
+test('hint and button are shown when location is not allowed all the time', async () => {
+  const { $ } = await ready({ permissions: { backgroundLocation: 'denied' } });
+  assert.equal($('tpBackground').hidden, false);
+  assert.match($('tpBackground').textContent, /all the time/i);
+  assert.match($('tpBackgroundBtn').textContent, /all the time/i);
+});
+
+test('tapping the button asks the plugin and hides the hint once granted', async () => {
+  const { plugin, $ } = await ready({ permissions: { backgroundLocation: 'denied' } });
+  $('tpBackgroundBtn').click();
+  await tick();
+  assert.deepEqual(plugin.names().filter((n) => n !== 'getState'), ['requestBackgroundLocation']);
+  assert.equal($('tpBackground').hidden, true);
+});
+
+test('the hint stays when the user does not grant it', async () => {
+  const { plugin, $ } = await ready({ permissions: { backgroundLocation: 'denied' } });
+  plugin.requestBackgroundLocation = async () => {
+    plugin.calls.push(['requestBackgroundLocation']);
+    return JSON.parse(JSON.stringify(plugin.state));
+  };
+  $('tpBackgroundBtn').click();
+  await tick();
+  assert.equal($('tpBackground').hidden, false);
+});
+
+test('a failed background request shows the error', async () => {
+  const { $ } = await ready({ permissions: { backgroundLocation: 'denied' } }, {
+    requestBackground: async () => {
+      throw new Error('Allow location first, then allow it all the time');
+    },
+  });
+  $('tpBackgroundBtn').click();
+  await tick();
+  assert.equal($('tpError').hidden, false);
+  assert.match($('tpError').textContent, /Allow location first/);
+});
+
+test('an older plugin without the permission field shows no hint', async () => {
+  const plugin = makePlugin();
+  delete plugin.state.permissions.backgroundLocation;
+  const w = load();
+  await w.TrackerPanel.init(w.document, plugin, { setInterval: () => 1 });
+  assert.equal(w.document.getElementById('tpBackground').hidden, true);
 });

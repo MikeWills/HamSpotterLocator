@@ -420,7 +420,9 @@
     font-weight: 500;
     line-height: 1.4;
   }
-  .tp-error[hidden], .tp-note[hidden] { display: none; }
+  .tp-error[hidden], .tp-note[hidden], .tp-warn[hidden] { display: none; }
+  .tp-warn { margin-top: 10px; background: #FFFBEB; border: 1.5px solid #F6E05E; border-radius: 10px; padding: 10px 12px; font-size: 14px; color: #744210; font-weight: 500; line-height: 1.4; }
+  .tp-warn .tp-save { margin-top: 8px; width: 100%; }
   .tp-note { margin-top: 8px; font-size: 14px; color: #2F855A; font-weight: 600; }
   .tp-details { margin-top: 14px; }
   .tp-details summary { font-size: 14px; font-weight: 700; color: #1565C0; cursor: pointer; padding: 6px 0; }
@@ -477,6 +479,10 @@
     <button id="tpToggle" class="tp-toggle" type="button" aria-pressed="false">BROADCAST OFF &mdash; tap to start</button>
     <div id="tpStatus" class="tp-status" aria-live="polite">Not broadcasting</div>
     <div id="tpError" class="tp-error" role="alert" hidden></div>
+    <div id="tpBackground" class="tp-warn" hidden>
+      <div>To keep broadcasting if Android restarts the app, set Location to &ldquo;Allow all the time&rdquo;.</div>
+      <button id="tpBackgroundBtn" class="tp-save" type="button">Allow location all the time</button>
+    </div>
     <details class="tp-details">
       <summary>Broadcast settings</summary>
       <div class="tp-form">
@@ -568,7 +574,7 @@
 
 </main>
 
-<footer>WX0MIK &nbsp;&middot;&nbsp; Ham Spotter Locator &nbsp;&middot;&nbsp; OpenStreetMap / Nominatim / Overpass &nbsp;&middot;&nbsp; <a href="https://github.com/MikeWills/HamSpotterLocator" target="_blank" style="color:#A0AEC0;">GitHub</a> &nbsp;&middot;&nbsp; v1.9 (2026-12-04)</footer>
+<footer>WX0MIK &nbsp;&middot;&nbsp; Ham Spotter Locator &nbsp;&middot;&nbsp; OpenStreetMap / Nominatim / Overpass &nbsp;&middot;&nbsp; <a href="https://github.com/MikeWills/HamSpotterLocator" target="_blank" style="color:#A0AEC0;">GitHub</a> &nbsp;&middot;&nbsp; v1.10 (2026-12-04)</footer>
 
 <script>
 // =====================================================
@@ -939,6 +945,8 @@ if (!navigator.geolocation) {
     var errorEl = $('tpError');
     var saveBtn = $('tpSave');
     var saveMsg = $('tpSaveMsg');
+    var backgroundBox = $('tpBackground');
+    var backgroundBtn = $('tpBackgroundBtn');
 
     var lastState = null;
     var localError = null;
@@ -1009,6 +1017,9 @@ if (!navigator.geolocation) {
       }
       statusEl.textContent = text;
 
+      var permissions = state.permissions || {};
+      backgroundBox.hidden = !(permissions.backgroundLocation && permissions.backgroundLocation !== 'granted');
+
       var message = localError || status.lastError;
       errorEl.textContent = message || '';
       errorEl.hidden = !message;
@@ -1063,6 +1074,20 @@ if (!navigator.geolocation) {
       }
     }
 
+    async function onBackground() {
+      if (busy) { return; }
+      setBusy(true);
+      localError = null;
+      try {
+        accept(await plugin.requestBackgroundLocation());
+      } catch (e) {
+        localError = errMsg(e);
+        render(lastState || { status: {} });
+      } finally {
+        setBusy(false);
+      }
+    }
+
     function poll() {
       if (busy) { return; }
       plugin.getState().then(function (state) {
@@ -1073,6 +1098,7 @@ if (!navigator.geolocation) {
 
     toggle.addEventListener('click', onToggle);
     saveBtn.addEventListener('click', onSave);
+    backgroundBtn.addEventListener('click', onBackground);
 
     return plugin.getState().then(function (state) {
       fillForm(state);

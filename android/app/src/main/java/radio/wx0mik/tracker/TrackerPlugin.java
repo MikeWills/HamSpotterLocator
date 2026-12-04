@@ -29,7 +29,8 @@ import radio.wx0mik.tracker.aprs.BeaconSettings;
             @Permission(
                     alias = "location",
                     strings = {Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION}),
-            @Permission(alias = "notifications", strings = {"android.permission.POST_NOTIFICATIONS"})
+            @Permission(alias = "notifications", strings = {"android.permission.POST_NOTIFICATIONS"}),
+            @Permission(alias = "backgroundLocation", strings = {"android.permission.ACCESS_BACKGROUND_LOCATION"})
         })
 public class TrackerPlugin extends Plugin {
 
@@ -64,7 +65,7 @@ public class TrackerPlugin extends Plugin {
             call.reject(e.getMessage());
             return;
         }
-        if (TrackingService.isRunning()) {
+        if (TrackingService.isRunning(getContext())) {
             // Pick up the new interval or server without stopping.
             Intent reload = new Intent(getContext(), TrackingService.class).setAction(TrackingService.ACTION_RELOAD);
             ContextCompat.startForegroundService(getContext(), reload);
@@ -94,10 +95,33 @@ public class TrackerPlugin extends Plugin {
         startService(call);
     }
 
+    /**
+     * Asks for "Allow all the time". Android only allows this after the foreground location
+     * permission is granted, and shows its own settings screen for it. Not required to broadcast, but
+     * without it Android may refuse to restart the service after killing it.
+     */
+    @PluginMethod
+    public void requestBackgroundLocation(PluginCall call) {
+        if (backgroundLocationGranted()) {
+            call.resolve(buildState());
+            return;
+        }
+        if (getPermissionState("location") != PermissionState.GRANTED) {
+            call.reject("Allow location first, then allow it all the time");
+            return;
+        }
+        requestPermissionForAlias("backgroundLocation", call, "backgroundCallback");
+    }
+
+    @PermissionCallback
+    private void backgroundCallback(PluginCall call) {
+        call.resolve(buildState());
+    }
+
     @PluginMethod
     public void stop(PluginCall call) {
         Context context = getContext();
-        if (TrackingService.isRunning()) {
+        if (TrackingService.isRunning(getContext())) {
             context.startService(new Intent(context, TrackingService.class).setAction(TrackingService.ACTION_STOP));
         }
         call.resolve(buildState());
@@ -113,6 +137,10 @@ public class TrackerPlugin extends Plugin {
         Context context = getContext();
         ContextCompat.startForegroundService(context, new Intent(context, TrackingService.class));
         call.resolve(buildState());
+    }
+
+    private boolean backgroundLocationGranted() {
+        return Build.VERSION.SDK_INT < 29 || getPermissionState("backgroundLocation") == PermissionState.GRANTED;
     }
 
     private boolean needsNotificationPermission() {
@@ -150,7 +178,7 @@ public class TrackerPlugin extends Plugin {
         long lastSentAt = prefs.lastSentAt();
         long nextSendAt = BeaconSchedule.nextSendAt(lastSentAt, intervalMs);
         JSObject status = new JSObject();
-        status.put("running", TrackingService.isRunning());
+        status.put("running", TrackingService.isRunning(getContext()));
         status.put("lastSentAt", lastSentAt);
         status.put("nextSendAt", nextSendAt);
         status.put("lastError", prefs.lastError());
@@ -158,6 +186,7 @@ public class TrackerPlugin extends Plugin {
         JSObject permissions = new JSObject();
         permissions.put("location", getPermissionState("location").toString());
         permissions.put("notifications", needsNotificationPermission() ? getPermissionState("notifications").toString() : "granted");
+        permissions.put("backgroundLocation", backgroundLocationGranted() ? "granted" : "denied");
 
         JSObject state = new JSObject();
         state.put("settings", settings);

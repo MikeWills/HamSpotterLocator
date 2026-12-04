@@ -1,18 +1,24 @@
 package radio.wx0mik.tracker;
 
 import android.content.Context;
-import android.content.SharedPreferences;
+import java.io.File;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
 import radio.wx0mik.tracker.aprs.BeaconSettings;
 
 /**
- * Persists beacon settings and send status. Everything except the passcode is plain app-private
- * storage; the passcode is encrypted with a Keystore-backed key (see {@link SecretBox}).
+ * Persists beacon settings and send status. The passcode is encrypted with a Keystore-backed key
+ * (see {@link SecretBox}); everything else is plain app-private storage.
+ *
+ * <p>The tracking service runs in its own process, so this uses files that are re-read on every
+ * access (see {@link FileKeyValueStore}) instead of SharedPreferences. Settings are written only by
+ * the UI process and status only by the service process, so neither file has two writers.
  */
 final class TrackerPrefs {
 
     static final String DEFAULT_COMMENT = "SKYWARN spotter";
 
-    private static final String FILE = "tracker_prefs";
     private static final String K_CALLSIGN = "callsign";
     private static final String K_PASSCODE = "passcode_enc";
     private static final String K_HOST = "host";
@@ -24,65 +30,68 @@ final class TrackerPrefs {
     private static final String K_LAST_SENT_AT = "last_sent_at";
     private static final String K_LAST_ERROR = "last_error";
 
-    private final SharedPreferences prefs;
+    private final FileKeyValueStore settingsStore;
+    private final FileKeyValueStore statusStore;
     private final SecretBox secretBox = new SecretBox();
 
     TrackerPrefs(Context context) {
-        prefs = context.getApplicationContext().getSharedPreferences(FILE, Context.MODE_PRIVATE);
+        File dir = context.getApplicationContext().getFilesDir();
+        settingsStore = new FileKeyValueStore(new File(dir, "tracker_settings.properties"));
+        statusStore = new FileKeyValueStore(new File(dir, "tracker_status.properties"));
     }
 
     // ---- settings (raw values for the UI; may be incomplete or invalid) ---------------------
 
     String callsign() {
-        return prefs.getString(K_CALLSIGN, "");
+        return settingsStore.getString(K_CALLSIGN, "");
     }
 
     String host() {
-        return prefs.getString(K_HOST, BeaconSettings.DEFAULT_HOST);
+        return settingsStore.getString(K_HOST, BeaconSettings.DEFAULT_HOST);
     }
 
     int port() {
-        return prefs.getInt(K_PORT, BeaconSettings.DEFAULT_PORT);
+        return settingsStore.getInt(K_PORT, BeaconSettings.DEFAULT_PORT);
     }
 
     char symbolTable() {
-        return firstChar(prefs.getString(K_SYMBOL_TABLE, "/"), '/');
+        return firstChar(settingsStore.getString(K_SYMBOL_TABLE, "/"), '/');
     }
 
     char symbolCode() {
-        return firstChar(prefs.getString(K_SYMBOL_CODE, ">"), '>');
+        return firstChar(settingsStore.getString(K_SYMBOL_CODE, ">"), '>');
     }
 
     String comment() {
-        return prefs.getString(K_COMMENT, DEFAULT_COMMENT);
+        return settingsStore.getString(K_COMMENT, DEFAULT_COMMENT);
     }
 
     int intervalMinutes() {
-        return prefs.getInt(K_INTERVAL, BeaconSettings.DEFAULT_INTERVAL_MINUTES);
+        return settingsStore.getInt(K_INTERVAL, BeaconSettings.DEFAULT_INTERVAL_MINUTES);
     }
 
     boolean hasPasscode() {
-        return prefs.contains(K_PASSCODE);
+        return settingsStore.contains(K_PASSCODE);
     }
 
     /** The stored passcode, or null if none is stored or it cannot be decrypted. */
     String passcodeOrNull() {
-        String encoded = prefs.getString(K_PASSCODE, null);
+        String encoded = settingsStore.getString(K_PASSCODE, null);
         return encoded == null ? null : secretBox.decrypt(encoded);
     }
 
-    /** Persists already-validated settings. */
+    /** Persists already-validated settings in one atomic write. */
     void save(BeaconSettings settings) {
-        prefs.edit()
-                .putString(K_CALLSIGN, settings.getCallsign())
-                .putString(K_PASSCODE, secretBox.encrypt(settings.getPasscode()))
-                .putString(K_HOST, settings.getHost())
-                .putInt(K_PORT, settings.getPort())
-                .putString(K_SYMBOL_TABLE, String.valueOf(settings.getSymbolTable()))
-                .putString(K_SYMBOL_CODE, String.valueOf(settings.getSymbolCode()))
-                .putString(K_COMMENT, settings.getComment())
-                .putInt(K_INTERVAL, settings.getIntervalMinutes())
-                .apply();
+        Map<String, String> values = new HashMap<>();
+        values.put(K_CALLSIGN, settings.getCallsign());
+        values.put(K_PASSCODE, secretBox.encrypt(settings.getPasscode()));
+        values.put(K_HOST, settings.getHost());
+        values.put(K_PORT, String.valueOf(settings.getPort()));
+        values.put(K_SYMBOL_TABLE, String.valueOf(settings.getSymbolTable()));
+        values.put(K_SYMBOL_CODE, String.valueOf(settings.getSymbolCode()));
+        values.put(K_COMMENT, settings.getComment());
+        values.put(K_INTERVAL, String.valueOf(settings.getIntervalMinutes()));
+        settingsStore.edit(values, Collections.<String>emptyList());
     }
 
     /** Builds validated settings from storage. */
@@ -95,27 +104,29 @@ final class TrackerPrefs {
                 callsign(), passcode, host(), port(), symbolTable(), symbolCode(), comment(), intervalMinutes());
     }
 
-    // ---- status -----------------------------------------------------------------------------
+    // ---- status (written by the service process) --------------------------------------------
 
     /** Wall-clock time of the last successful send, or -1. */
     long lastSentAt() {
-        return prefs.getLong(K_LAST_SENT_AT, -1L);
+        return statusStore.getLong(K_LAST_SENT_AT, -1L);
     }
 
     String lastError() {
-        return prefs.getString(K_LAST_ERROR, null);
+        return statusStore.getString(K_LAST_ERROR, null);
     }
 
     void recordSent(long wallClockMs) {
-        prefs.edit().putLong(K_LAST_SENT_AT, wallClockMs).remove(K_LAST_ERROR).apply();
+        statusStore.edit(
+                Collections.singletonMap(K_LAST_SENT_AT, String.valueOf(wallClockMs)),
+                Collections.singletonList(K_LAST_ERROR));
     }
 
     void recordError(String message) {
-        prefs.edit().putString(K_LAST_ERROR, message).apply();
+        statusStore.put(K_LAST_ERROR, message == null ? "Unknown error" : message);
     }
 
     void clearStatus() {
-        prefs.edit().remove(K_LAST_SENT_AT).remove(K_LAST_ERROR).apply();
+        statusStore.remove(K_LAST_SENT_AT, K_LAST_ERROR);
     }
 
     private static char firstChar(String value, char fallback) {

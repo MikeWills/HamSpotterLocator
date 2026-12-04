@@ -1,5 +1,6 @@
 package radio.wx0mik.tracker;
 
+import android.app.ActivityManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -37,6 +38,11 @@ import radio.wx0mik.tracker.aprs.BeaconSettings;
  * Foreground service that takes one location fix per interval (fused provider, so the OS can
  * duty-cycle the GPS) and sends it to APRS-IS. Must be started while the app is visible; Android 14
  * does not allow starting a location service from the background.
+ *
+ * <p>Runs in its own process (see the manifest) so that Android killing the web view process, for
+ * example when Play updates WebView, does not take tracking down with it. It is sticky: if Android
+ * kills it anyway, the system restarts it with a null intent and it resumes from the saved settings.
+ * Only an explicit stop (the toggle or the notification action) ends it for good.
  */
 public class TrackingService extends Service {
 
@@ -51,8 +57,6 @@ public class TrackingService extends Service {
     private static final int NETWORK_TIMEOUT_MS = 10_000;
     private static final long WAKE_LOCK_MS = 30_000L;
 
-    private static volatile boolean running = false;
-
     private FusedLocationProviderClient fused;
     private LocationCallback callback;
     private ExecutorService sender;
@@ -63,8 +67,20 @@ public class TrackingService extends Service {
     /** Monotonic time of the last attempt, so a changed wall clock cannot stall sending. */
     private volatile long lastAttemptElapsed = BeaconSchedule.NEVER;
 
-    static boolean isRunning() {
-        return running;
+    /** True if this service is running. Works from any process of this app. */
+    @SuppressWarnings("deprecation")
+    static boolean isRunning(Context context) {
+        ActivityManager manager = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+        if (manager == null) {
+            return false;
+        }
+        // Since Android 8 this only returns the caller's own services, which is all we need.
+        for (ActivityManager.RunningServiceInfo info : manager.getRunningServices(Integer.MAX_VALUE)) {
+            if (TrackingService.class.getName().equals(info.service.getClassName())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override
@@ -82,6 +98,8 @@ public class TrackingService extends Service {
     @Override
     public int onStartCommand(@Nullable Intent intent, int flags, int startId) {
         String action = intent == null ? null : intent.getAction();
+        boolean restartedBySystem = intent == null;
+        Log.i(TAG, "onStartCommand action=" + action + " restartedBySystem=" + restartedBySystem);
         if (ACTION_STOP.equals(action)) {
             stopTracking();
             return START_NOT_STICKY;
@@ -109,14 +127,14 @@ public class TrackingService extends Service {
             return START_NOT_STICKY;
         }
 
-        running = true;
-        if (!ACTION_RELOAD.equals(action)) {
+        // A fresh start from the toggle clears old status; a reload or a system restart keeps it.
+        if (!ACTION_RELOAD.equals(action) && !restartedBySystem) {
             prefs.clearStatus();
         }
         lastAttemptElapsed = BeaconSchedule.NEVER;
         startLocationUpdates();
         updateNotification("Waiting for the first GPS fix...");
-        return START_NOT_STICKY;
+        return START_STICKY;
     }
 
     private void startLocationUpdates() {
@@ -154,8 +172,11 @@ public class TrackingService extends Service {
     private void onFix(final Location location) {
         long now = SystemClock.elapsedRealtime();
         if (!BeaconSchedule.isDue(now, lastAttemptElapsed, settings.getIntervalMs())) {
+            Log.i(TAG, "fix skipped: " + (lastAttemptElapsed < 0 ? 0 : (now - lastAttemptElapsed) / 1000)
+                    + "s since last attempt, interval " + settings.getIntervalMs() / 1000 + "s");
             return;
         }
+        Log.i(TAG, "fix due: sending");
         lastAttemptElapsed = now;
         final BeaconSettings current = settings;
         sender.execute(new Runnable() {
@@ -185,15 +206,18 @@ public class TrackingService extends Service {
             if (result.isSent()) {
                 long now = System.currentTimeMillis();
                 prefs.recordSent(now);
+                Log.i(TAG, "send ok");
                 updateNotification("APRS-IS as " + current.getCallsign() + ", last sent " + formatTime(now));
             } else {
                 // Not verified: retry on the very next fix instead of waiting out the interval.
                 lastAttemptElapsed = BeaconSchedule.NEVER;
+                Log.w(TAG, "send failed: login not verified");
                 prefs.recordError("APRS-IS did not verify the login. Check the callsign and passcode.");
                 updateNotification("Login not verified. Check callsign and passcode.");
             }
         } catch (IOException e) {
             lastAttemptElapsed = BeaconSchedule.NEVER;
+            Log.w(TAG, "send failed: " + e.getClass().getSimpleName());
             prefs.recordError("Network error: " + e.getClass().getSimpleName());
             updateNotification("Network error, will retry on the next fix");
         } catch (IllegalArgumentException e) {
@@ -208,7 +232,7 @@ public class TrackingService extends Service {
     }
 
     private void stopTracking() {
-        running = false;
+        Log.i(TAG, "stopping");
         stopLocationUpdates();
         stopForeground(STOP_FOREGROUND_REMOVE);
         stopSelf();
@@ -216,7 +240,7 @@ public class TrackingService extends Service {
 
     @Override
     public void onDestroy() {
-        running = false;
+        Log.i(TAG, "onDestroy");
         stopLocationUpdates();
         sender.shutdown();
         if (wakeLock != null && wakeLock.isHeld()) {
