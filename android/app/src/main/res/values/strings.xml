@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Ham Spotter Locator</string>
+    <string name="title_activity_main">Ham Spotter Locator</string>
+    <string name="package_name">radio.wx0mik.tracker</string>
+    <string name="custom_url_scheme">radio.wx0mik.tracker</string>
+</resources>
