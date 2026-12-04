@@ -38,6 +38,8 @@ dependencies {
     implementation project(':capacitor-android')
     implementation 'com.google.android.gms:play-services-location:21.4.0'
     testImplementation "junit:junit:$junitVersion"
+    // Android's org.json is only a stub on the JVM unit-test classpath; this is the real one.
+    testImplementation 'org.json:json:20240303'
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
 }

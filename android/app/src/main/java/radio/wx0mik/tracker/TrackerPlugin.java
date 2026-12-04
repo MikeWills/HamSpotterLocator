@@ -4,6 +4,7 @@ import android.Manifest;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
+import java.io.IOException;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -16,6 +17,7 @@ import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 import radio.wx0mik.tracker.aprs.BeaconSchedule;
 import radio.wx0mik.tracker.aprs.BeaconSettings;
+import radio.wx0mik.tracker.sn.SpotterNetworkClient;
 
 /**
  * Bridge between the web UI and the tracking service.
@@ -46,21 +48,36 @@ public class TrackerPlugin extends Plugin {
     @PluginMethod
     public void saveSettings(PluginCall call) {
         TrackerPrefs prefs = prefs();
+        boolean aprsEnabled = call.getBoolean("aprsEnabled", true);
+        boolean snEnabled = call.getBoolean("snEnabled", false);
         try {
-            String passcode = call.getString("passcode");
-            if (passcode == null || passcode.trim().isEmpty()) {
-                passcode = prefs.passcodeOrNull();
+            if (snEnabled && !prefs.snLoggedIn()) {
+                throw new IllegalArgumentException("Log in to Spotter Network first");
             }
-            BeaconSettings settings = BeaconSettings.create(
-                    call.getString("callsign"),
-                    passcode,
-                    call.getString("host", BeaconSettings.DEFAULT_HOST),
-                    call.getInt("port", BeaconSettings.DEFAULT_PORT),
-                    firstChar(call.getString("symbolTable"), '/'),
-                    firstChar(call.getString("symbolCode"), '>'),
-                    call.getString("comment", ""),
-                    call.getInt("intervalMinutes", BeaconSettings.DEFAULT_INTERVAL_MINUTES));
-            prefs.save(settings);
+            int interval = call.getInt("intervalMinutes", BeaconSettings.DEFAULT_INTERVAL_MINUTES);
+            if (aprsEnabled) {
+                String passcode = call.getString("passcode");
+                if (passcode == null || passcode.trim().isEmpty()) {
+                    passcode = prefs.passcodeOrNull();
+                }
+                BeaconSettings settings = BeaconSettings.create(
+                        call.getString("callsign"),
+                        passcode,
+                        call.getString("host", BeaconSettings.DEFAULT_HOST),
+                        call.getInt("port", BeaconSettings.DEFAULT_PORT),
+                        firstChar(call.getString("symbolTable"), '/'),
+                        firstChar(call.getString("symbolCode"), '>'),
+                        call.getString("comment", ""),
+                        interval);
+                prefs.save(settings);
+            } else {
+                // APRS-IS is off, so its fields are left as they were; only the shared interval is saved.
+                if (!BeaconSettings.isAllowedInterval(interval)) {
+                    throw new IllegalArgumentException("Interval must be 1, 2, 5, 10 or 15 minutes");
+                }
+                prefs.saveInterval(interval);
+            }
+            prefs.saveEnabled(aprsEnabled, snEnabled);
         } catch (IllegalArgumentException e) {
             call.reject(e.getMessage());
             return;
@@ -118,6 +135,47 @@ public class TrackerPlugin extends Plugin {
         call.resolve(buildState());
     }
 
+    /**
+     * Logs in to Spotter Network once and keeps only the application ID (encrypted); the password is
+     * used for this one request and never stored. Runs on a plugin thread, so the network call is fine.
+     */
+    @PluginMethod
+    public void snLogin(PluginCall call) {
+        String username = call.getString("username");
+        String password = call.getString("password");
+        SpotterNetworkClient.LoginResult result;
+        try {
+            result = new SpotterNetworkClient(SpotterNetworkClient.DEFAULT_BASE_URL, 10_000, 10_000)
+                    .login(username, password);
+        } catch (IllegalArgumentException e) {
+            call.reject(e.getMessage());
+            return;
+        } catch (IOException e) {
+            call.reject("Network error: " + e.getClass().getSimpleName());
+            return;
+        }
+        if (!result.isSuccess()) {
+            call.reject(result.getMessage());
+            return;
+        }
+        if (!result.canReport()) {
+            call.reject("This Spotter Network account is not allowed to report positions");
+            return;
+        }
+        prefs().saveSnLogin(username.trim(), result.getMarker(), result.getApplicationId());
+        call.resolve(buildState());
+    }
+
+    @PluginMethod
+    public void snLogout(PluginCall call) {
+        prefs().clearSnLogin();
+        if (TrackingService.isRunning(getContext())) {
+            Intent reload = new Intent(getContext(), TrackingService.class).setAction(TrackingService.ACTION_RELOAD);
+            ContextCompat.startForegroundService(getContext(), reload);
+        }
+        call.resolve(buildState());
+    }
+
     @PluginMethod
     public void stop(PluginCall call) {
         Context context = getContext();
@@ -128,8 +186,17 @@ public class TrackerPlugin extends Plugin {
     }
 
     private void startService(PluginCall call) {
+        TrackerPrefs prefs = prefs();
         try {
-            prefs().loadValidated();
+            if (!prefs.aprsEnabled() && !prefs.snEnabled()) {
+                throw new IllegalArgumentException("Turn on APRS-IS or Spotter Network first");
+            }
+            if (prefs.aprsEnabled()) {
+                prefs.loadValidated();
+            }
+            if (prefs.snEnabled() && prefs.snApplicationIdOrNull() == null) {
+                throw new IllegalArgumentException("Log in to Spotter Network first");
+            }
         } catch (IllegalArgumentException e) {
             call.reject("Settings are not complete: " + e.getMessage());
             return;
@@ -174,6 +241,11 @@ public class TrackerPlugin extends Plugin {
         settings.put("symbolCode", String.valueOf(prefs.symbolCode()));
         settings.put("comment", prefs.comment());
         settings.put("intervalMinutes", interval);
+        settings.put("aprsEnabled", prefs.aprsEnabled());
+        settings.put("snEnabled", prefs.snEnabled());
+        settings.put("snLoggedIn", prefs.snLoggedIn());
+        settings.put("snUsername", prefs.snUsername());
+        settings.put("snMarker", prefs.snMarker());
 
         long lastSentAt = prefs.lastSentAt();
         long nextSendAt = BeaconSchedule.nextSendAt(lastSentAt, intervalMs);
@@ -182,6 +254,10 @@ public class TrackerPlugin extends Plugin {
         status.put("lastSentAt", lastSentAt);
         status.put("nextSendAt", nextSendAt);
         status.put("lastError", prefs.lastError());
+        long snLastSentAt = prefs.snLastSentAt();
+        status.put("snLastSentAt", snLastSentAt);
+        status.put("snNextSendAt", BeaconSchedule.nextSendAt(snLastSentAt, intervalMs));
+        status.put("snLastError", prefs.snLastError());
 
         JSObject permissions = new JSObject();
         permissions.put("location", getPermissionState("location").toString());

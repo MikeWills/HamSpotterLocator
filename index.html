@@ -453,6 +453,14 @@
     cursor: pointer;
   }
   .tp-save:disabled { opacity: 0.6; }
+  .tp-switches { display: flex; gap: 10px; margin-top: 12px; }
+  .tp-switch { flex: 1; display: flex; align-items: center; gap: 8px; padding: 10px 12px; border: 1.5px solid #CBD5E0; border-radius: 10px; font-size: 15px; font-weight: 700; color: #2D3748; background: #fff; }
+  .tp-switch input { width: 22px; height: 22px; }
+  .tp-switch input:disabled + span { opacity: 0.55; }
+  .tp-hint { font-size: 13px; color: #718096; line-height: 1.4; margin-top: 4px; }
+  .tp-sn-who { font-size: 15px; font-weight: 600; color: #2D3748; }
+  .tp-link { background: none; border: none; color: #1565C0; font-size: 14px; font-weight: 700; cursor: pointer; padding: 6px 0; }
+  #tpSnLoggedOut[hidden], #tpSnLoggedIn[hidden] { display: none; }
 </style>
 </head>
 <body>
@@ -477,7 +485,12 @@
   <section id="trackerPanel" class="card tp-card" hidden>
     <div class="card-label" style="color:#C62828;">&#x1F4E1; Broadcast my position (APRS-IS)</div>
     <button id="tpToggle" class="tp-toggle" type="button" aria-pressed="false">BROADCAST OFF &mdash; tap to start</button>
+    <div class="tp-switches">
+      <label class="tp-switch"><input id="tpAprsOn" type="checkbox" checked><span>APRS-IS</span></label>
+      <label class="tp-switch"><input id="tpSnOn" type="checkbox" disabled><span>Spotter Network</span></label>
+    </div>
     <div id="tpStatus" class="tp-status" aria-live="polite">Not broadcasting</div>
+    <div id="tpSnStatus" class="tp-status" aria-live="polite">Spotter Network: off</div>
     <div id="tpError" class="tp-error" role="alert" hidden></div>
     <div id="tpBackground" class="tp-warn" hidden>
       <div>To keep broadcasting if Android restarts the app, set Location to &ldquo;Allow all the time&rdquo;.</div>
@@ -506,6 +519,17 @@
         <select id="tpInterval"></select>
         <button id="tpSave" class="tp-save" type="button">Save settings</button>
         <div id="tpSaveMsg" class="tp-note" hidden>Settings saved</div>
+        <label>Spotter Network account</label>
+        <div id="tpSnLoggedOut" class="tp-form">
+          <input id="tpSnUser" type="text" autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="Spotter Network username">
+          <input id="tpSnPass" type="password" autocomplete="off" placeholder="Spotter Network password">
+          <button id="tpSnLoginBtn" class="tp-save" type="button">Log in to Spotter Network</button>
+        </div>
+        <div id="tpSnLoggedIn" hidden>
+          <div class="tp-sn-who" id="tpSnWho"></div>
+          <button id="tpSnLogoutBtn" class="tp-link" type="button">Log out of Spotter Network</button>
+        </div>
+        <div class="tp-hint">Your password is used once to log in and is never stored. Your marker may linger on the Spotter Network map for about 3 hours after you stop.</div>
       </div>
     </details>
   </section>
@@ -574,7 +598,7 @@
 
 </main>
 
-<footer>WX0MIK &nbsp;&middot;&nbsp; Ham Spotter Locator &nbsp;&middot;&nbsp; OpenStreetMap / Nominatim / Overpass &nbsp;&middot;&nbsp; <a href="https://github.com/MikeWills/HamSpotterLocator" target="_blank" style="color:#A0AEC0;">GitHub</a> &nbsp;&middot;&nbsp; v1.10 (2026-12-04)</footer>
+<footer>WX0MIK &nbsp;&middot;&nbsp; Ham Spotter Locator &nbsp;&middot;&nbsp; OpenStreetMap / Nominatim / Overpass &nbsp;&middot;&nbsp; <a href="https://github.com/MikeWills/HamSpotterLocator" target="_blank" style="color:#A0AEC0;">GitHub</a> &nbsp;&middot;&nbsp; v1.11 (2026-12-04)</footer>
 
 <script>
 // =====================================================
@@ -947,6 +971,13 @@ if (!navigator.geolocation) {
     var saveMsg = $('tpSaveMsg');
     var backgroundBox = $('tpBackground');
     var backgroundBtn = $('tpBackgroundBtn');
+    var aprsOn = $('tpAprsOn');
+    var snOn = $('tpSnOn');
+    var snStatusEl = $('tpSnStatus');
+    var snLoggedOut = $('tpSnLoggedOut');
+    var snLoggedIn = $('tpSnLoggedIn');
+    var snLoginBtn = $('tpSnLoginBtn');
+    var snLogoutBtn = $('tpSnLogoutBtn');
 
     var lastState = null;
     var localError = null;
@@ -956,6 +987,8 @@ if (!navigator.geolocation) {
       busy = value;
       toggle.disabled = value;
       saveBtn.disabled = value;
+      snLoginBtn.disabled = value;
+      snLogoutBtn.disabled = value;
     }
 
     function fillForm(state) {
@@ -976,6 +1009,8 @@ if (!navigator.geolocation) {
       });
       select.value = String(s.intervalMinutes);
       setPasscodePlaceholder(state);
+      aprsOn.checked = s.aprsEnabled !== false;
+      snOn.checked = !!s.snEnabled && !!s.snLoggedIn;
     }
 
     function setPasscodePlaceholder(state) {
@@ -991,6 +1026,8 @@ if (!navigator.geolocation) {
         symbolCode: $('tpSymbolCode').value,
         comment: $('tpComment').value
       };
+      values.aprsEnabled = aprsOn.checked;
+      values.snEnabled = snOn.checked;
       var port = parseInt($('tpPort').value, 10);
       if (isFinite(port)) { values.port = port; }
       var interval = parseInt($('tpInterval').value, 10);
@@ -1007,6 +1044,8 @@ if (!navigator.geolocation) {
       toggle.setAttribute('aria-pressed', running ? 'true' : 'false');
       toggle.classList.toggle('on', running);
 
+      var settings = state.settings || {};
+      var aprsEnabled = settings.aprsEnabled !== false;
       var text;
       if (running) {
         text = status.lastSentAt > 0
@@ -1015,12 +1054,40 @@ if (!navigator.geolocation) {
       } else {
         text = 'Not broadcasting' + (status.lastSentAt > 0 ? ' · last sent ' + fmtTime(status.lastSentAt) : '');
       }
+      if (!aprsEnabled) { text = (running ? 'Broadcasting' : 'Not broadcasting') + ' \u00B7 APRS-IS off'; }
       statusEl.textContent = text;
+
+      var snLogged = !!settings.snLoggedIn;
+      var snEnabled = snLogged && !!settings.snEnabled;
+      snLoggedOut.hidden = snLogged;
+      snLoggedIn.hidden = !snLogged;
+      $('tpSnWho').textContent = snLogged ? 'Logged in as ' + (settings.snUsername || 'your account') : '';
+      snOn.disabled = !snLogged;
+      if (!snLogged) { snOn.checked = false; }
+      var snText;
+      if (!snEnabled) {
+        snText = 'Spotter Network: off';
+      } else if (!running) {
+        snText = 'Spotter Network: on, not broadcasting' + (status.snLastSentAt > 0 ? ' \u00B7 last sent ' + fmtTime(status.snLastSentAt) : '');
+      } else if (status.snLastSentAt > 0) {
+        snText = 'Spotter Network: last sent ' + fmtTime(status.snLastSentAt) + ' \u00B7 next about ' + fmtTime(status.snNextSendAt);
+      } else {
+        snText = 'Spotter Network: waiting for the first send...';
+      }
+      snStatusEl.textContent = snText;
 
       var permissions = state.permissions || {};
       backgroundBox.hidden = !(permissions.backgroundLocation && permissions.backgroundLocation !== 'granted');
 
-      var message = localError || status.lastError;
+      var message = localError;
+      if (!message) {
+        var parts = [];
+        if (aprsEnabled && status.lastError) { parts.push(status.lastError); }
+        if (snEnabled && status.snLastError) {
+          parts.push(status.snLastError.indexOf('Spotter Network') === 0 ? status.snLastError : 'Spotter Network: ' + status.snLastError);
+        }
+        message = parts.join(' \u00B7 ');
+      }
       errorEl.textContent = message || '';
       errorEl.hidden = !message;
     }
@@ -1088,6 +1155,42 @@ if (!navigator.geolocation) {
       }
     }
 
+    async function onSnLogin() {
+      if (busy) { return; }
+      setBusy(true);
+      localError = null;
+      try {
+        var state = await plugin.snLogin({ username: $('tpSnUser').value.trim(), password: $('tpSnPass').value });
+        $('tpSnPass').value = '';
+        accept(state);
+      } catch (e) {
+        localError = errMsg(e);
+        render(lastState || { status: {} });
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    async function onSnLogout() {
+      if (busy) { return; }
+      setBusy(true);
+      localError = null;
+      try {
+        accept(await plugin.snLogout());
+      } catch (e) {
+        localError = errMsg(e);
+        render(lastState || { status: {} });
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    // While broadcasting, flipping a switch applies at once; otherwise it applies on the next start.
+    function onSwitch() {
+      var running = lastState && lastState.status && lastState.status.running;
+      if (running) { onSave(); }
+    }
+
     function poll() {
       if (busy) { return; }
       plugin.getState().then(function (state) {
@@ -1099,6 +1202,10 @@ if (!navigator.geolocation) {
     toggle.addEventListener('click', onToggle);
     saveBtn.addEventListener('click', onSave);
     backgroundBtn.addEventListener('click', onBackground);
+    snLoginBtn.addEventListener('click', onSnLogin);
+    snLogoutBtn.addEventListener('click', onSnLogout);
+    aprsOn.addEventListener('change', onSwitch);
+    snOn.addEventListener('change', onSwitch);
 
     return plugin.getState().then(function (state) {
       fillForm(state);

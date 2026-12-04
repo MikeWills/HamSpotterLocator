@@ -33,6 +33,8 @@ import radio.wx0mik.tracker.aprs.AprsIsClient;
 import radio.wx0mik.tracker.aprs.AprsPacket;
 import radio.wx0mik.tracker.aprs.BeaconSchedule;
 import radio.wx0mik.tracker.aprs.BeaconSettings;
+import radio.wx0mik.tracker.sn.SpotterNetworkClient;
+import radio.wx0mik.tracker.sn.SpotterPosition;
 
 /**
  * Foreground service that takes one location fix per interval (fused provider, so the OS can
@@ -61,11 +63,21 @@ public class TrackingService extends Service {
     private LocationCallback callback;
     private ExecutorService sender;
     private TrackerPrefs prefs;
+    /** APRS-IS settings, or null when APRS-IS is switched off. */
     private BeaconSettings settings;
+    /** Spotter Network application ID, or null when Spotter Network is switched off. */
+    private String snApplicationId;
+    private long intervalMs;
     private PowerManager.WakeLock wakeLock;
+    private volatile String aprsStatus;
+    private volatile String snStatus;
 
-    /** Monotonic time of the last attempt, so a changed wall clock cannot stall sending. */
-    private volatile long lastAttemptElapsed = BeaconSchedule.NEVER;
+    /**
+     * Monotonic times of the last attempt per service, so a changed wall clock cannot stall sending and
+     * one service failing does not make the other send twice.
+     */
+    private volatile long lastAttemptAprs = BeaconSchedule.NEVER;
+    private volatile long lastAttemptSn = BeaconSchedule.NEVER;
 
     /** True if this service is running. Works from any process of this app. */
     @SuppressWarnings("deprecation")
@@ -119,27 +131,41 @@ public class TrackingService extends Service {
             return START_NOT_STICKY;
         }
 
+        boolean aprsOn = prefs.aprsEnabled();
+        boolean snOn = prefs.snEnabled();
         try {
-            settings = prefs.loadValidated();
+            if (!aprsOn && !snOn) {
+                throw new IllegalArgumentException("Turn on APRS-IS or Spotter Network first");
+            }
+            settings = aprsOn ? prefs.loadValidated() : null;
+            snApplicationId = snOn ? prefs.snApplicationIdOrNull() : null;
+            if (snOn && snApplicationId == null) {
+                throw new IllegalArgumentException("Log in to Spotter Network first");
+            }
         } catch (IllegalArgumentException e) {
             prefs.recordError(e.getMessage());
             stopTracking();
             return START_NOT_STICKY;
         }
+        intervalMs = prefs.intervalMs();
 
         // A fresh start from the toggle clears old status; a reload or a system restart keeps it.
         if (!ACTION_RELOAD.equals(action) && !restartedBySystem) {
             prefs.clearStatus();
         }
-        lastAttemptElapsed = BeaconSchedule.NEVER;
+        lastAttemptAprs = BeaconSchedule.NEVER;
+        lastAttemptSn = BeaconSchedule.NEVER;
+        aprsStatus = null;
+        snStatus = null;
+        Log.i(TAG, "services: aprs=" + (settings != null) + " sn=" + (snApplicationId != null)
+                + " intervalSeconds=" + intervalMs / 1000);
         startLocationUpdates();
-        updateNotification("Waiting for the first GPS fix...");
+        refreshNotification();
         return START_STICKY;
     }
 
     private void startLocationUpdates() {
         stopLocationUpdates();
-        long intervalMs = settings.getIntervalMs();
         LocationRequest request = new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, intervalMs)
                 .setMinUpdateIntervalMillis(intervalMs)
                 .setMaxUpdateDelayMillis(0)
@@ -171,25 +197,82 @@ public class TrackingService extends Service {
 
     private void onFix(final Location location) {
         long now = SystemClock.elapsedRealtime();
-        if (!BeaconSchedule.isDue(now, lastAttemptElapsed, settings.getIntervalMs())) {
-            Log.i(TAG, "fix skipped: " + (lastAttemptElapsed < 0 ? 0 : (now - lastAttemptElapsed) / 1000)
-                    + "s since last attempt, interval " + settings.getIntervalMs() / 1000 + "s");
+        final BeaconSettings aprs = settings;
+        final String snId = snApplicationId;
+        final boolean aprsDue = aprs != null && BeaconSchedule.isDue(now, lastAttemptAprs, intervalMs);
+        final boolean snDue = snId != null && BeaconSchedule.isDue(now, lastAttemptSn, intervalMs);
+        if (!aprsDue && !snDue) {
+            Log.i(TAG, "fix skipped: nothing due, interval " + intervalMs / 1000 + "s");
             return;
         }
-        Log.i(TAG, "fix due: sending");
-        lastAttemptElapsed = now;
-        final BeaconSettings current = settings;
+        Log.i(TAG, "fix due: aprs=" + aprsDue + " sn=" + snDue);
+        if (aprsDue) {
+            lastAttemptAprs = now;
+        }
+        if (snDue) {
+            lastAttemptSn = now;
+        }
         sender.execute(new Runnable() {
             @Override
             public void run() {
-                sendFix(current, location);
+                sendFix(aprs, snId, aprsDue, snDue, location);
             }
         });
     }
 
-    /** Runs on the sender thread. */
-    private void sendFix(BeaconSettings current, Location location) {
-        wakeLock.acquire(WAKE_LOCK_MS);
+    /** Runs on the sender thread. Each service is independent: one failing does not stop the other. */
+    private void sendFix(BeaconSettings aprs, String snId, boolean aprsDue, boolean snDue, Location location) {
+        wakeLock.acquire(WAKE_LOCK_MS * 2);
+        try {
+            if (aprsDue) {
+                sendAprs(aprs, location);
+            }
+            if (snDue) {
+                sendSpotterNetwork(snId, location);
+            }
+        } finally {
+            if (wakeLock.isHeld()) {
+                wakeLock.release();
+            }
+        }
+    }
+
+    private void sendSpotterNetwork(String applicationId, Location location) {
+        try {
+            double mph = location.hasSpeed() ? location.getSpeed() * 2.236936 : 0;
+            double heading = location.hasBearing() ? location.getBearing() : 0;
+            SpotterPosition position = SpotterPosition.create(
+                    location.getLatitude(), location.getLongitude(), mph, heading, System.currentTimeMillis());
+            SpotterNetworkClient.UpdateResult result =
+                    new SpotterNetworkClient(SpotterNetworkClient.DEFAULT_BASE_URL, NETWORK_TIMEOUT_MS, NETWORK_TIMEOUT_MS)
+                            .updatePosition(applicationId, position);
+            if (result.isSuccess()) {
+                long now = System.currentTimeMillis();
+                prefs.recordSnSent(now);
+                Log.i(TAG, "sn send ok");
+                setSnStatus("Spotter Network, last sent " + formatTime(now));
+            } else {
+                // A refusal (403) is not retried until the next interval; anything else retries on the next fix.
+                if (!result.isForbidden()) {
+                    lastAttemptSn = BeaconSchedule.NEVER;
+                }
+                Log.w(TAG, "sn send failed: forbidden=" + result.isForbidden());
+                prefs.recordSnError(result.getMessage());
+                setSnStatus("Spotter Network: " + result.getMessage());
+            }
+        } catch (IOException e) {
+            lastAttemptSn = BeaconSchedule.NEVER;
+            Log.w(TAG, "sn send failed: " + e.getClass().getSimpleName());
+            prefs.recordSnError("Network error: " + e.getClass().getSimpleName());
+            setSnStatus("Spotter Network: network error, will retry on the next fix");
+        } catch (IllegalArgumentException e) {
+            lastAttemptSn = BeaconSchedule.NEVER;
+            prefs.recordSnError(e.getMessage());
+            setSnStatus("Spotter Network: invalid position");
+        }
+    }
+
+    private void sendAprs(BeaconSettings current, Location location) {
         try {
             String packet = AprsPacket.formatPosition(
                     current.getCallsign(),
@@ -207,28 +290,48 @@ public class TrackingService extends Service {
                 long now = System.currentTimeMillis();
                 prefs.recordSent(now);
                 Log.i(TAG, "send ok");
-                updateNotification("APRS-IS as " + current.getCallsign() + ", last sent " + formatTime(now));
+                setAprsStatus("APRS-IS as " + current.getCallsign() + ", last sent " + formatTime(now));
             } else {
                 // Not verified: retry on the very next fix instead of waiting out the interval.
-                lastAttemptElapsed = BeaconSchedule.NEVER;
+                lastAttemptAprs = BeaconSchedule.NEVER;
                 Log.w(TAG, "send failed: login not verified");
                 prefs.recordError("APRS-IS did not verify the login. Check the callsign and passcode.");
-                updateNotification("Login not verified. Check callsign and passcode.");
+                setAprsStatus("Login not verified. Check callsign and passcode.");
             }
         } catch (IOException e) {
-            lastAttemptElapsed = BeaconSchedule.NEVER;
+            lastAttemptAprs = BeaconSchedule.NEVER;
             Log.w(TAG, "send failed: " + e.getClass().getSimpleName());
             prefs.recordError("Network error: " + e.getClass().getSimpleName());
-            updateNotification("Network error, will retry on the next fix");
+            setAprsStatus("Network error, will retry on the next fix");
         } catch (IllegalArgumentException e) {
-            lastAttemptElapsed = BeaconSchedule.NEVER;
+            lastAttemptAprs = BeaconSchedule.NEVER;
             prefs.recordError(e.getMessage());
-            updateNotification("Invalid settings");
-        } finally {
-            if (wakeLock.isHeld()) {
-                wakeLock.release();
-            }
+            setAprsStatus("Invalid settings");
         }
+    }
+
+    private void setAprsStatus(String text) {
+        aprsStatus = text;
+        refreshNotification();
+    }
+
+    private void setSnStatus(String text) {
+        snStatus = text;
+        refreshNotification();
+    }
+
+    private void refreshNotification() {
+        StringBuilder text = new StringBuilder();
+        if (aprsStatus != null) {
+            text.append(aprsStatus);
+        }
+        if (snStatus != null) {
+            if (text.length() > 0) {
+                text.append(System.lineSeparator());
+            }
+            text.append(snStatus);
+        }
+        updateNotification(text.length() == 0 ? "Waiting for the first GPS fix..." : text.toString());
     }
 
     private void stopTracking() {

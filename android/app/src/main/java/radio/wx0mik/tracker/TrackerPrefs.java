@@ -29,6 +29,13 @@ final class TrackerPrefs {
     private static final String K_INTERVAL = "interval_minutes";
     private static final String K_LAST_SENT_AT = "last_sent_at";
     private static final String K_LAST_ERROR = "last_error";
+    private static final String K_APRS_ENABLED = "aprs_enabled";
+    private static final String K_SN_ENABLED = "sn_enabled";
+    private static final String K_SN_ID = "sn_application_id_enc";
+    private static final String K_SN_USERNAME = "sn_username";
+    private static final String K_SN_MARKER = "sn_marker";
+    private static final String K_SN_LAST_SENT_AT = "sn_last_sent_at";
+    private static final String K_SN_LAST_ERROR = "sn_last_error";
 
     private final FileKeyValueStore settingsStore;
     private final FileKeyValueStore statusStore;
@@ -80,6 +87,69 @@ final class TrackerPrefs {
         return encoded == null ? null : secretBox.decrypt(encoded);
     }
 
+    /** APRS-IS is on by default; Spotter Network is off until the user logs in and turns it on. */
+    boolean aprsEnabled() {
+        return !"false".equals(settingsStore.getString(K_APRS_ENABLED, "true"));
+    }
+
+    boolean snEnabled() {
+        return "true".equals(settingsStore.getString(K_SN_ENABLED, "false"));
+    }
+
+    void saveEnabled(boolean aprs, boolean sn) {
+        Map<String, String> values = new HashMap<>();
+        values.put(K_APRS_ENABLED, String.valueOf(aprs));
+        values.put(K_SN_ENABLED, String.valueOf(sn));
+        settingsStore.edit(values, Collections.<String>emptyList());
+    }
+
+    void saveInterval(int minutes) {
+        settingsStore.put(K_INTERVAL, String.valueOf(minutes));
+    }
+
+    /** Send interval in milliseconds, falling back to the default if the stored value is not allowed. */
+    long intervalMs() {
+        int minutes = intervalMinutes();
+        if (!BeaconSettings.isAllowedInterval(minutes)) {
+            minutes = BeaconSettings.DEFAULT_INTERVAL_MINUTES;
+        }
+        return minutes * 60L * 1000L;
+    }
+
+    // ---- Spotter Network login (only the application ID is kept, never the password) --------
+
+    boolean snLoggedIn() {
+        return settingsStore.contains(K_SN_ID);
+    }
+
+    String snUsername() {
+        return settingsStore.getString(K_SN_USERNAME, "");
+    }
+
+    String snMarker() {
+        return settingsStore.getString(K_SN_MARKER, "");
+    }
+
+    /** The stored application ID, or null if not logged in or it cannot be decrypted. */
+    String snApplicationIdOrNull() {
+        String encoded = settingsStore.getString(K_SN_ID, null);
+        return encoded == null ? null : secretBox.decrypt(encoded);
+    }
+
+    void saveSnLogin(String username, String marker, String applicationId) {
+        Map<String, String> values = new HashMap<>();
+        values.put(K_SN_USERNAME, username);
+        values.put(K_SN_MARKER, marker == null ? "" : marker);
+        values.put(K_SN_ID, secretBox.encrypt(applicationId));
+        settingsStore.edit(values, Collections.<String>emptyList());
+    }
+
+    /** Forgets the login and turns Spotter Network off. */
+    void clearSnLogin() {
+        settingsStore.put(K_SN_ENABLED, "false");
+        settingsStore.remove(K_SN_ID, K_SN_USERNAME, K_SN_MARKER);
+    }
+
     /** Persists already-validated settings in one atomic write. */
     void save(BeaconSettings settings) {
         Map<String, String> values = new HashMap<>();
@@ -125,8 +195,26 @@ final class TrackerPrefs {
         statusStore.put(K_LAST_ERROR, message == null ? "Unknown error" : message);
     }
 
+    long snLastSentAt() {
+        return statusStore.getLong(K_SN_LAST_SENT_AT, -1L);
+    }
+
+    String snLastError() {
+        return statusStore.getString(K_SN_LAST_ERROR, null);
+    }
+
+    void recordSnSent(long wallClockMs) {
+        statusStore.edit(
+                Collections.singletonMap(K_SN_LAST_SENT_AT, String.valueOf(wallClockMs)),
+                Collections.singletonList(K_SN_LAST_ERROR));
+    }
+
+    void recordSnError(String message) {
+        statusStore.put(K_SN_LAST_ERROR, message == null ? "Unknown error" : message);
+    }
+
     void clearStatus() {
-        statusStore.remove(K_LAST_SENT_AT, K_LAST_ERROR);
+        statusStore.remove(K_LAST_SENT_AT, K_LAST_ERROR, K_SN_LAST_SENT_AT, K_SN_LAST_ERROR);
     }
 
     private static char firstChar(String value, char fallback) {

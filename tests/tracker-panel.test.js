@@ -30,9 +30,14 @@ function baseState(overrides = {}) {
       symbolCode: '>',
       comment: 'SKYWARN spotter',
       intervalMinutes: 5,
+      aprsEnabled: true,
+      snEnabled: false,
+      snLoggedIn: false,
+      snUsername: '',
+      snMarker: '',
       ...(overrides.settings || {}),
     },
-    status: { running: false, lastSentAt: -1, nextSendAt: -1, lastError: null, ...(overrides.status || {}) },
+    status: { running: false, lastSentAt: -1, nextSendAt: -1, lastError: null, snLastSentAt: -1, snNextSendAt: -1, snLastError: null, ...(overrides.status || {}) },
     permissions: { location: 'granted', notifications: 'granted', backgroundLocation: 'granted', ...(overrides.permissions || {}) },
     allowedIntervals: [1, 2, 5, 10, 15],
   };
@@ -49,6 +54,8 @@ function makePlugin(stateOverrides = {}, behaviour = {}) {
   plugin.saveSettings = async (values) => {
     plugin.calls.push(['saveSettings', values]);
     if (behaviour.saveSettings) await behaviour.saveSettings(values);
+    if (values.aprsEnabled !== undefined) plugin.state.settings.aprsEnabled = values.aprsEnabled;
+    if (values.snEnabled !== undefined) plugin.state.settings.snEnabled = values.snEnabled;
     return snapshot();
   };
   plugin.start = async () => {
@@ -61,6 +68,20 @@ function makePlugin(stateOverrides = {}, behaviour = {}) {
     plugin.calls.push(['requestBackgroundLocation']);
     if (behaviour.requestBackground) await behaviour.requestBackground();
     plugin.state.permissions.backgroundLocation = 'granted';
+    return snapshot();
+  };
+  plugin.snLogin = async (values) => {
+    plugin.calls.push(['snLogin', values]);
+    if (behaviour.snLogin) await behaviour.snLogin(values);
+    plugin.state.settings.snLoggedIn = true;
+    plugin.state.settings.snUsername = values.username;
+    return snapshot();
+  };
+  plugin.snLogout = async () => {
+    plugin.calls.push(['snLogout']);
+    plugin.state.settings.snLoggedIn = false;
+    plugin.state.settings.snEnabled = false;
+    plugin.state.settings.snUsername = '';
     return snapshot();
   };
   plugin.stop = async () => {
@@ -240,6 +261,8 @@ test('turning on sends the typed form values', async () => {
     symbolCode: '>',
     comment: 'Hello',
     intervalMinutes: 10,
+    aprsEnabled: true,
+    snEnabled: false,
   });
 });
 
@@ -452,4 +475,180 @@ test('an older plugin without the permission field shows no hint', async () => {
   const w = load();
   await w.TrackerPanel.init(w.document, plugin, { setInterval: () => 1 });
   assert.equal(w.document.getElementById('tpBackground').hidden, true);
+});
+
+// ---- service switches and Spotter Network -----------------------------------------
+
+const loggedIn = (extra = {}) => ({ settings: { snLoggedIn: true, snUsername: 'mikew', snMarker: '31799', ...extra } });
+const change = (el) => el.dispatchEvent(new el.ownerDocument.defaultView.Event('change', { bubbles: true }));
+
+test('service checkboxes reflect the saved state', async () => {
+  const { $ } = await ready(loggedIn({ aprsEnabled: false, snEnabled: true }));
+  assert.equal($('tpAprsOn').checked, false);
+  assert.equal($('tpSnOn').checked, true);
+});
+
+test('APRS-IS is checked and Spotter Network unchecked by default', async () => {
+  const { $ } = await ready();
+  assert.equal($('tpAprsOn').checked, true);
+  assert.equal($('tpSnOn').checked, false);
+});
+
+test('Spotter Network checkbox is disabled until you log in', async () => {
+  const out = await ready();
+  assert.equal(out.$('tpSnOn').disabled, true);
+  const inn = await ready(loggedIn());
+  assert.equal(inn.$('tpSnOn').disabled, false);
+});
+
+test('login form shows when logged out and the account shows when logged in', async () => {
+  const out = await ready();
+  assert.equal(out.$('tpSnLoggedOut').hidden, false);
+  assert.equal(out.$('tpSnLoggedIn').hidden, true);
+  const inn = await ready(loggedIn());
+  assert.equal(inn.$('tpSnLoggedOut').hidden, true);
+  assert.equal(inn.$('tpSnLoggedIn').hidden, false);
+  assert.match(inn.$('tpSnWho').textContent, /mikew/);
+});
+
+test('Spotter Network password is a password field and is never filled in', async () => {
+  const { $ } = await ready();
+  assert.equal($('tpSnPass').type, 'password');
+  assert.equal($('tpSnPass').getAttribute('autocomplete'), 'off');
+  assert.equal($('tpSnPass').value, '');
+});
+
+test('logging in sends the credentials, clears the password and shows the account', async () => {
+  const { plugin, $ } = await ready();
+  $('tpSnUser').value = '  mikew ';
+  $('tpSnPass').value = 'hunter2';
+  $('tpSnLoginBtn').click();
+  await tick();
+  const call = plugin.calls.find((c) => c[0] === 'snLogin');
+  assert.deepEqual(JSON.parse(JSON.stringify(call[1])), { username: 'mikew', password: 'hunter2' });
+  assert.equal($('tpSnPass').value, '');
+  assert.equal($('tpSnLoggedIn').hidden, false);
+  assert.equal($('tpSnLoggedOut').hidden, true);
+});
+
+test('a failed login shows the error and keeps the login form', async () => {
+  const { $ } = await ready({}, {
+    snLogin: async () => {
+      throw new Error('Spotter Network rejected the username or password');
+    },
+  });
+  $('tpSnUser').value = 'mikew';
+  $('tpSnPass').value = 'wrong';
+  $('tpSnLoginBtn').click();
+  await tick();
+  assert.equal($('tpError').hidden, false);
+  assert.match($('tpError').textContent, /rejected the username or password/);
+  assert.equal($('tpSnLoggedOut').hidden, false);
+});
+
+test('logging out calls the plugin and brings back the login form', async () => {
+  const { plugin, $ } = await ready(loggedIn({ snEnabled: true }));
+  $('tpSnLogoutBtn').click();
+  await tick();
+  assert.ok(plugin.names().includes('snLogout'));
+  assert.equal($('tpSnLoggedOut').hidden, false);
+  assert.equal($('tpSnOn').checked, false);
+});
+
+test('saving sends the service switches', async () => {
+  const { plugin, $ } = await ready(loggedIn());
+  $('tpAprsOn').checked = false;
+  $('tpSnOn').checked = true;
+  $('tpSave').click();
+  await tick();
+  const saved = JSON.parse(JSON.stringify(plugin.calls.find((c) => c[0] === 'saveSettings')[1]));
+  assert.equal(saved.aprsEnabled, false);
+  assert.equal(saved.snEnabled, true);
+});
+
+test('changing a switch while broadcasting saves right away', async () => {
+  const { plugin, $ } = await ready({ ...loggedIn({ callsign: 'WX0MIK-2', passcodeSet: true }), status: { running: true } });
+  $('tpSnOn').checked = true;
+  change($('tpSnOn'));
+  await tick();
+  assert.ok(plugin.names().includes('saveSettings'));
+});
+
+test('changing a switch while off does not save', async () => {
+  const { plugin, $ } = await ready(loggedIn());
+  $('tpSnOn').checked = true;
+  change($('tpSnOn'));
+  await tick();
+  assert.equal(plugin.names().includes('saveSettings'), false);
+});
+
+test('Spotter Network status says off when it is switched off', async () => {
+  const { $ } = await ready(loggedIn());
+  assert.match($('tpSnStatus').textContent, /Spotter Network: off/);
+});
+
+test('Spotter Network status waits for the first send while broadcasting', async () => {
+  const { $ } = await ready({ ...loggedIn({ snEnabled: true }), status: { running: true } });
+  assert.match($('tpSnStatus').textContent, /waiting for the first/i);
+});
+
+test('Spotter Network status shows last sent and next times', async () => {
+  const last = Date.UTC(2026, 11, 4, 16, 5, 0);
+  const next = last + 300000;
+  const { $ } = await ready({ ...loggedIn({ snEnabled: true }), status: { running: true, snLastSentAt: last, snNextSendAt: next } });
+  const text = $('tpSnStatus').textContent;
+  assert.match(text, /last sent/i);
+  assert.ok(text.includes(fmt(last)), `expected ${fmt(last)} in "${text}"`);
+  assert.ok(text.includes(fmt(next)), `expected ${fmt(next)} in "${text}"`);
+});
+
+test('a Spotter Network error is shown with its name', async () => {
+  const { $ } = await ready({ ...loggedIn({ snEnabled: true }), status: { running: true, snLastError: 'Spotter Network refused the request (HTTP 403).' } });
+  assert.equal($('tpError').hidden, false);
+  assert.match($('tpError').textContent, /Spotter Network/);
+  assert.match($('tpError').textContent, /403/);
+});
+
+test('a stale Spotter Network error is hidden once it is switched off', async () => {
+  const { $ } = await ready({ ...loggedIn({ snEnabled: false }), status: { snLastError: 'old problem' } });
+  assert.equal($('tpError').hidden, true);
+});
+
+test('polling refreshes the Spotter Network status', async () => {
+  const { plugin, timers, $ } = await ready({ ...loggedIn({ snEnabled: true }), status: { running: true } });
+  const last = Date.UTC(2026, 11, 4, 16, 5, 0);
+  plugin.state.status.snLastSentAt = last;
+  plugin.state.status.snNextSendAt = last + 300000;
+  timers[0].fn();
+  await tick();
+  assert.ok($('tpSnStatus').textContent.includes(fmt(last)));
+});
+
+test('polling does not overwrite a Spotter Network username being typed', async () => {
+  const { timers, $ } = await ready();
+  $('tpSnUser').value = 'typing';
+  timers[0].fn();
+  await tick();
+  assert.equal($('tpSnUser').value, 'typing');
+});
+
+test('the Spotter Network section warns that the marker lingers after you stop', async () => {
+  const { $ } = await ready();
+  assert.match($('trackerPanel').textContent, /linger/i);
+});
+
+test('APRS-IS off is mentioned in the status line', async () => {
+  const { $ } = await ready({ settings: { aprsEnabled: false } });
+  assert.match($('tpStatus').textContent, /APRS-IS off/);
+});
+
+test('an older plugin without Spotter Network fields still works', async () => {
+  const plugin = makePlugin();
+  for (const key of ['aprsEnabled', 'snEnabled', 'snLoggedIn', 'snUsername', 'snMarker']) delete plugin.state.settings[key];
+  for (const key of ['snLastSentAt', 'snNextSendAt', 'snLastError']) delete plugin.state.status[key];
+  const w = load();
+  await w.TrackerPanel.init(w.document, plugin, { setInterval: () => 1 });
+  assert.equal(w.document.getElementById('tpAprsOn').checked, true);
+  assert.equal(w.document.getElementById('tpSnOn').disabled, true);
+  assert.equal(w.document.getElementById('tpError').hidden, true);
 });
