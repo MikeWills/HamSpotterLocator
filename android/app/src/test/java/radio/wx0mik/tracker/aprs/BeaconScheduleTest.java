@@ -92,4 +92,20 @@ public class BeaconScheduleTest {
     public void nextSendRejectsZeroInterval() {
         BeaconSchedule.nextSendAt(T0, 0);
     }
+
+    @Test
+    public void locationRequestsComeAtAThirdOfTheSendInterval() {
+        assertEquals(100_000L, BeaconSchedule.locationRequestIntervalMs(5 * MINUTE));
+        assertEquals(200_000L, BeaconSchedule.locationRequestIntervalMs(10 * MINUTE));
+    }
+
+    @Test
+    public void locationRequestsNeverComeFasterThanTwentySeconds() {
+        assertEquals(20_000L, BeaconSchedule.locationRequestIntervalMs(MINUTE));
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void locationRequestIntervalRejectsZero() {
+        BeaconSchedule.locationRequestIntervalMs(0);
+    }
 }

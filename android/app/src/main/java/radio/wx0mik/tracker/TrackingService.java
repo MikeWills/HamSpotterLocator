@@ -166,8 +166,12 @@ public class TrackingService extends Service {
 
     private void startLocationUpdates() {
         stopLocationUpdates();
-        LocationRequest request = new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, intervalMs)
-                .setMinUpdateIntervalMillis(intervalMs)
+        // Ask more often than we send, so a fix is always near when a send comes due (a single
+        // fix per interval arrived early once and the next send was missed). onFix() still sends
+        // only when the interval has passed.
+        long requestMs = BeaconSchedule.locationRequestIntervalMs(intervalMs);
+        LocationRequest request = new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, requestMs)
+                .setMinUpdateIntervalMillis(requestMs)
                 .setMaxUpdateDelayMillis(0)
                 .setWaitForAccurateLocation(false)
                 .build();
@@ -196,6 +200,9 @@ public class TrackingService extends Service {
     }
 
     private void onFix(final Location location) {
+        // Keep the latest position for the page to show (replaced each time, never a history).
+        long fixTime = location.getTime() > 0 ? location.getTime() : System.currentTimeMillis();
+        prefs.recordFix(location.getLatitude(), location.getLongitude(), location.getAccuracy(), fixTime);
         long now = SystemClock.elapsedRealtime();
         final BeaconSettings aprs = settings;
         final String snId = snApplicationId;
@@ -337,6 +344,7 @@ public class TrackingService extends Service {
     private void stopTracking() {
         Log.i(TAG, "stopping");
         stopLocationUpdates();
+        prefs.clearFix();
         stopForeground(STOP_FOREGROUND_REMOVE);
         stopSelf();
     }

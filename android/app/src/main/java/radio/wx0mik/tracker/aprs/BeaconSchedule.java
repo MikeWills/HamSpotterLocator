@@ -18,6 +18,8 @@ public final class BeaconSchedule {
     /** Early arrival we accept is 10% of the interval, but never more than this. */
     private static final long MAX_TOLERANCE_MS = 15_000L;
 
+    private static final long MIN_REQUEST_MS = 20_000L;
+
     private BeaconSchedule() {}
 
     /** True if a fix arriving at {@code nowMs} should be sent. */
@@ -41,6 +43,12 @@ public final class BeaconSchedule {
             return UNKNOWN;
         }
         return lastSentAtMs + intervalMs;
+    }
+
+    /** How often to ask the OS for a fix so one is always near when a send comes due. */
+    public static long locationRequestIntervalMs(long intervalMs) {
+        requirePositive(intervalMs);
+        return Math.max(MIN_REQUEST_MS, intervalMs / 3);
     }
 
     private static long tolerance(long intervalMs) {

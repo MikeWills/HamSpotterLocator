@@ -4,7 +4,9 @@ import android.Manifest;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
+import android.view.WindowManager;
 import java.io.IOException;
+import org.json.JSONObject;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -38,6 +40,34 @@ public class TrackerPlugin extends Plugin {
 
     private TrackerPrefs prefs() {
         return new TrackerPrefs(getContext());
+    }
+
+    @Override
+    public void load() {
+        applyKeepScreenOn(prefs().keepScreenOn());
+    }
+
+    /** Keeps the screen on (or lets it sleep) while the app window is showing. */
+    private void applyKeepScreenOn(final boolean enabled) {
+        final android.app.Activity activity = getActivity();
+        if (activity == null) {
+            return;
+        }
+        activity.runOnUiThread(() -> {
+            if (enabled) {
+                activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            } else {
+                activity.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void setKeepScreenOn(PluginCall call) {
+        boolean enabled = call.getBoolean("enabled", false);
+        prefs().saveKeepScreenOn(enabled);
+        applyKeepScreenOn(enabled);
+        call.resolve(buildState());
     }
 
     @PluginMethod
@@ -246,6 +276,7 @@ public class TrackerPlugin extends Plugin {
         settings.put("snLoggedIn", prefs.snLoggedIn());
         settings.put("snUsername", prefs.snUsername());
         settings.put("snMarker", prefs.snMarker());
+        settings.put("keepScreenOn", prefs.keepScreenOn());
 
         long lastSentAt = prefs.lastSentAt();
         long nextSendAt = BeaconSchedule.nextSendAt(lastSentAt, intervalMs);
@@ -254,6 +285,18 @@ public class TrackerPlugin extends Plugin {
         status.put("lastSentAt", lastSentAt);
         status.put("nextSendAt", nextSendAt);
         status.put("lastError", prefs.lastError());
+        // The service's latest position, only while it is running (a dead service's fix is stale).
+        long fixAt = prefs.fixAt();
+        if (TrackingService.isRunning(getContext()) && fixAt > 0) {
+            JSObject fix = new JSObject();
+            fix.put("latitude", prefs.fixLatitude());
+            fix.put("longitude", prefs.fixLongitude());
+            fix.put("accuracy", prefs.fixAccuracy());
+            fix.put("timestamp", fixAt);
+            status.put("lastFix", fix);
+        } else {
+            status.put("lastFix", JSONObject.NULL);
+        }
         long snLastSentAt = prefs.snLastSentAt();
         status.put("snLastSentAt", snLastSentAt);
         status.put("snNextSendAt", BeaconSchedule.nextSendAt(snLastSentAt, intervalMs));
