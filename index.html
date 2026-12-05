@@ -207,6 +207,7 @@
 (function () {
   var KEY = 'hsl.timing';
   var MAX = 60;
+  var LATE_MS = 30000;   // a step finishing later than this after the lookup began is not recorded
 
   function median(values) {
     var v = values.filter(function (x) { return typeof x === 'number'; }).sort(function (a, b) { return a - b; });
@@ -237,10 +238,14 @@
       }
     }
 
+    function save() {
+      try { storage.setItem(KEY, JSON.stringify(list)); } catch (e) { /* kept for this session only */ }
+    }
+
     function add(entry) {
       list.push(entry);
       if (list.length > MAX) { list = list.slice(list.length - MAX); }
-      try { storage.setItem(KEY, JSON.stringify(list)); } catch (e) { /* kept for this session only */ }
+      save();
       onChange();
     }
 
@@ -251,23 +256,36 @@
       var marks = {};
       var finished = false;
       var cancelled = false;
+      var entry = null;
       function value(name) { return name in marks ? marks[name] : null; }
       return {
         mark: function (name) {
-          if (!(name in marks)) { marks[name] = Math.round(now() - start); }
+          if (name in marks) { return; }
+          var ms = Math.round(now() - start);
+          if (!finished) { marks[name] = ms; return; }
+          // A step can finish after the county was shown (the slow Overpass answer): keep it.
+          if (entry && !cancelled && ms <= LATE_MS) {
+            marks[name] = ms;
+            entry[name] = ms;
+            save();
+            onChange();
+            log('[timing] ' + version + ' late ' + name + '=' + ms + 'ms');
+          }
         },
         cancel: function () { cancelled = true; },
         end: function (extra) {
           if (finished || cancelled) { return; }
           finished = true;
           var retries = extra && typeof extra.retries === 'number' ? extra.retries : 0;
-          add({
+          entry = {
             type: 'lookup', v: version, at: Date.now(),
-            address: value('address'), city: value('city'), cross: value('cross'), county: value('county'),
-            retries: retries
-          });
+            address: value('address'), city: value('city'), exact: value('exact'),
+            cross: value('cross'), county: value('county'), retries: retries
+          };
+          add(entry);
           log('[timing] ' + version + ' address=' + show(value('address')) + ' city=' + show(value('city')) +
-            ' cross=' + show(value('cross')) + ' county=' + show(value('county')) + ' retries=' + retries);
+            ' exact=' + show(value('exact')) + ' cross=' + show(value('cross')) +
+            ' county=' + show(value('county')) + ' retries=' + retries);
         }
       };
     }
@@ -297,7 +315,7 @@
             version: v,
             n: g.lookups.length,
             open: median(g.opens.map(function (e) { return e.coords; })),
-            address: col('address'), city: col('city'), cross: col('cross'), county: col('county')
+            address: col('address'), city: col('city'), exact: col('exact'), cross: col('cross'), county: col('county')
           };
         });
     }
@@ -1101,7 +1119,7 @@
   <div class="card">
     <div class="card-label">Timing</div>
     <div id="timingList" class="timing-list"></div>
-    <div class="tp-hint">How long details take to appear, as the middle value of recent runs for each app version. A dash means it had not finished when the county was shown. Stored only on this device, with no positions.</div>
+    <div class="tp-hint">How long details take to appear, as the middle value of recent runs for each app version. City is the first city line shown, exact is the precise nearest-place answer, which can come later. A dash means it had not finished within 30 seconds. Stored only on this device, with no positions.</div>
     <button type="button" id="timingClear" class="btn-set" style="margin-top:8px;">Clear timings</button>
   </div>
 
@@ -1139,7 +1157,7 @@
   </div>
 </section>
 
-<footer>WX0MIK &nbsp;&middot;&nbsp; Ham Spotter Locator &nbsp;&middot;&nbsp; OpenStreetMap / Nominatim / Overpass &nbsp;&middot;&nbsp; <a href="https://github.com/MikeWills/HamSpotterLocator" target="_blank" style="color:#A0AEC0;">GitHub</a> &nbsp;&middot;&nbsp; v1.30 (2026-12-04)</footer>
+<footer>WX0MIK &nbsp;&middot;&nbsp; Ham Spotter Locator &nbsp;&middot;&nbsp; OpenStreetMap / Nominatim / Overpass &nbsp;&middot;&nbsp; <a href="https://github.com/MikeWills/HamSpotterLocator" target="_blank" style="color:#A0AEC0;">GitHub</a> &nbsp;&middot;&nbsp; v1.31 (2026-12-04)</footer>
 
 <script>
 // =====================================================
@@ -1179,7 +1197,7 @@ function renderTiming() {
   groups.forEach(g => {
     const row = document.createElement('div');
     row.textContent = g.version + ' \u00B7 ' + g.n + ' lookups \u00B7 open ' + secs(g.open) +
-      ' \u00B7 city ' + secs(g.city) + ' \u00B7 cross ' + secs(g.cross) + ' \u00B7 county ' + secs(g.county);
+      ' \u00B7 city ' + secs(g.city) + ' \u00B7 exact ' + secs(g.exact) + ' \u00B7 cross ' + secs(g.cross) + ' \u00B7 county ' + secs(g.county);
     box.appendChild(row);
   });
 }
@@ -1294,34 +1312,78 @@ function toMaidenhead(lat, lon) {
   return A[f1] + A[f2] + n1 + n2 + a[s1] + a[s2] + e1 + e2;
 }
 
-// The public Overpass servers are often busy (HTTP 502/429/504), so each query is tried a few
-// times with a growing pause before giving up.
-// Two independent servers with the same OpenStreetMap data: the main one and OSM France's.
+// The public Overpass servers are often busy or slow. Two independent servers carry the same
+// OpenStreetMap data: the main one and OSM France's. Each attempt asks the preferred server; if
+// it has not answered within OVERPASS_HEDGE_MS, or fails, the other is asked too, and the first
+// good answer wins. A failed attempt is retried a few times with growing pauses.
 const OVERPASS_URLS = [
   'https://overpass-api.de/api/interpreter',
   'https://overpass.openstreetmap.fr/api/interpreter'
 ];
 const OVERPASS_PAUSES_MS = [0, 1500, 4000];
-let overpassFailures = 0;   // failed Overpass attempts so far, for the timing log
-let overpassPreferred = 0;   // the server that answered last; tried first next time
+const OVERPASS_HEDGE_MS = 2000;
+let overpassFailures = 0;    // failed Overpass requests so far, for the timing log
+let overpassPreferred = 0;   // the server that answered last; asked first next time
 
 function pause(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+// Nominatim's usage policy allows one request per second: space our requests at least that far apart.
+let nominatimNextAt = 0;
+async function nominatimFetch(url) {
+  const now = Date.now();
+  const startAt = Math.max(now, nominatimNextAt);
+  nominatimNextAt = startAt + 1000;   // reserved at once, so parallel callers queue up in order
+  if (startAt > now) await pause(startAt - now);
+  return fetch(url, { headers: { 'Accept-Language': 'en' } });
+}
+
+function overpassAttempt(query) {
+  const order = [overpassPreferred, (overpassPreferred + 1) % OVERPASS_URLS.length];
+  return new Promise((resolve, reject) => {
+    let started = 0, pending = 0, done = false, hedge = null, lastError = null;
+    function ask() {
+      const index = order[started++];
+      pending++;
+      fetch(OVERPASS_URLS[index], { method: 'POST', body: 'data=' + encodeURIComponent(query) })
+        .then(res => {
+          if (!res.ok) throw new Error('Overpass HTTP ' + res.status);
+          return res.json();
+        })
+        .then(data => {
+          if (done) return;
+          done = true;
+          clearTimeout(hedge);
+          overpassPreferred = index;
+          resolve(data);
+        })
+        .catch(e => {
+          overpassFailures++;
+          lastError = e;
+          pending--;
+          if (done) return;
+          if (started < order.length) {
+            clearTimeout(hedge);
+            ask();                         // failed: ask the other server at once
+          } else if (pending === 0) {
+            done = true;
+            reject(lastError);
+          }
+        });
+    }
+    ask();
+    hedge = setTimeout(() => { if (!done && started < order.length) ask(); }, OVERPASS_HEDGE_MS);
+  });
 }
 
 async function overpassPost(query) {
   let lastError = new Error('Overpass unavailable');
   for (let attempt = 0; attempt < OVERPASS_PAUSES_MS.length; attempt++) {
     if (OVERPASS_PAUSES_MS[attempt]) await pause(OVERPASS_PAUSES_MS[attempt]);
-    const index = (overpassPreferred + attempt) % OVERPASS_URLS.length;
     try {
-      const res = await fetch(OVERPASS_URLS[index], { method: 'POST', body: 'data=' + encodeURIComponent(query) });
-      if (!res.ok) throw new Error('Overpass HTTP ' + res.status);
-      const data = await res.json();
-      overpassPreferred = index;
-      return data;
+      return await overpassAttempt(query);
     } catch (e) {
-      overpassFailures++;
       lastError = e;
     }
   }
@@ -1351,29 +1413,53 @@ function scheduleLookupRetry() {
 const COUNTY_WAIT_MS = 5000;
 let lookupSeq = 0;
 
-// Fills the city line. Newer lookups win: an older answer arriving late is ignored.
-async function lookupCity(lat, lon, isCurrent, run) {
-  let place = null;
-  try {
-    place = await fetchNearestPlace(lat, lon);
-  } catch (e) {
-    console.error('Nearest place:', e);
-  }
-  if (!isCurrent()) return;
-  if (place) {
-    document.getElementById('city').textContent = place.name;
-    const dir = bearing(place.lat, place.lon, lat, lon);
-    document.getElementById('cityDist').textContent =
-      place.dist.toFixed(1) + ' mi ' + dir + ' of ' + place.name;
-    run.mark('city');
-    return;
-  }
-  // Overpass failed or found nothing: fall back to the town in the address lookup.
-  const town = await fetchApproxTown(lat, lon);
-  if (!isCurrent()) return;
-  document.getElementById('city').textContent = town || 'Unknown';
-  document.getElementById('cityDist').textContent = town ? 'Approximate: distance unavailable' : '';
-  run.mark('city');
+// Fills the city line. The fast address lookup supplies an approximate city (with distance and
+// direction, marked approximate) while the slow Overpass lookup runs; the exact answer replaces it.
+// Newer lookups win: an older answer arriving late is ignored. The returned promise settles when
+// the first city line is on screen, so county and state need not wait for the exact answer.
+function lookupCity(lat, lon, isCurrent, run) {
+  return new Promise(resolveFirst => {
+    let exactShown = false, anyShown = false;
+
+    function show(name, detail) {
+      document.getElementById('city').textContent = name;
+      document.getElementById('cityDist').textContent = detail;
+      if (!anyShown) { anyShown = true; run.mark('city'); }
+      resolveFirst();
+    }
+
+    function approxDetail(town) {
+      if (town.lat === null || town.lon === null) return 'Approximate: distance unavailable';
+      const miles = haversineMiles(lat, lon, town.lat, town.lon);
+      return miles.toFixed(1) + ' mi ' + bearing(town.lat, town.lon, lat, lon) + ' of ' + town.name + ' (approximate)';
+    }
+
+    const approxTask = fetchApproxTown(lat, lon).then(town => {
+      if (town.name && isCurrent() && !exactShown) show(town.name, approxDetail(town));
+      return town;
+    });
+
+    (async () => {
+      let place = null;
+      try {
+        place = await fetchNearestPlace(lat, lon);
+      } catch (e) {
+        console.error('Nearest place:', e);
+      }
+      if (!isCurrent()) { resolveFirst(); return; }
+      if (place) {
+        exactShown = true;
+        const dir = bearing(place.lat, place.lon, lat, lon);
+        show(place.name, place.dist.toFixed(1) + ' mi ' + dir + ' of ' + place.name);
+        run.mark('exact');
+        return;
+      }
+      // Overpass failed or found nothing: the approximate city (if any) stays.
+      const town = await approxTask;
+      if (!isCurrent()) { resolveFirst(); return; }
+      if (!town.name) show('Unknown', '');
+    })();
+  });
 }
 
 // Fills the cross street line once the road is known.
@@ -1409,7 +1495,7 @@ async function fetchNominatim(lat, lon) {
     const cityTask = lookupCity(lat, lon, isCurrent, run);   // starts now, in parallel
 
     const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lon}&zoom=17&addressdetails=1&extratags=1${nominatimEmail()}`;
-    const res = await fetch(url, { headers: { 'Accept-Language': 'en' } });
+    const res = await nominatimFetch(url);
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
     if (!isCurrent()) { run.cancel(); return; }
@@ -1521,17 +1607,21 @@ function haversineMiles(lat1, lon1, lat2, lon2) {
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
-// Backup for the nearest city: the town-level address from Nominatim (no distance or direction).
+// The town-level address from Nominatim, with the town's position: fast, but the municipality that
+// contains the point, not always the nearest place, so it is shown as approximate.
 async function fetchApproxTown(lat, lon) {
   try {
     const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lon}&zoom=10&addressdetails=1${nominatimEmail()}`;
-    const res = await fetch(url, { headers: { 'Accept-Language': 'en' } });
+    const res = await nominatimFetch(url);
     if (!res.ok) throw new Error('HTTP ' + res.status);
-    const addr = (await res.json()).address || {};
-    return addr.city || addr.town || addr.village || addr.hamlet || addr.municipality || '';
+    const data = await res.json();
+    const addr = data.address || {};
+    const name = addr.city || addr.town || addr.village || addr.hamlet || addr.municipality || '';
+    const townLat = parseFloat(data.lat), townLon = parseFloat(data.lon);
+    return { name, lat: isFinite(townLat) ? townLat : null, lon: isFinite(townLon) ? townLon : null };
   } catch (e) {
     console.error('Approximate town:', e);
-    return '';
+    return { name: '', lat: null, lon: null };
   }
 }
 

@@ -61,7 +61,7 @@ test('a lookup records the time of each step in milliseconds', () => {
   run.end({ retries: 2 });
   const [entry] = timing.entries();
   assert.deepEqual(JSON.parse(JSON.stringify(entry)), {
-    type: 'lookup', v: 'v9.1', at: entry.at, address: 400, city: 1200, cross: 2000, county: 2050, retries: 2,
+    type: 'lookup', v: 'v9.1', at: entry.at, address: 400, city: 1200, exact: null, cross: 2000, county: 2050, retries: 2,
   });
 });
 
@@ -189,6 +189,57 @@ test('the median of an even number of values is the mean of the middle two', () 
   assert.equal(timing.byVersion()[0].city, 2000);
 });
 
+test('a step that finishes after the county is still recorded, within 30 seconds', () => {
+  const { timing, clock, logs } = makeTiming();
+  clock.t = 0;
+  const run = timing.lookup();
+  clock.t = 5000; run.mark('county');
+  run.end({});
+  assert.equal(timing.entries()[0].exact, null);
+  clock.t = 9000; run.mark('exact');
+  assert.equal(timing.entries()[0].exact, 9000);
+  assert.ok(logs.some((l) => /late/.test(l) && /exact=9000ms/.test(l)));
+});
+
+test('a step that finishes more than 30 seconds later is ignored', () => {
+  const { timing, clock } = makeTiming();
+  clock.t = 0;
+  const run = timing.lookup();
+  run.end({});
+  clock.t = 31000; run.mark('exact');
+  assert.equal(timing.entries()[0].exact, null);
+});
+
+test('a late step is saved to storage', () => {
+  const store = fakeStorage();
+  const first = makeTiming({ storage: store });
+  const run = first.timing.lookup();
+  run.end({});
+  first.clock.t = 4000; run.mark('cross');
+  const second = makeTiming({ storage: store });
+  assert.equal(second.timing.entries()[0].cross, 4000);
+});
+
+test('a late step never replaces one that already has a value', () => {
+  const { timing, clock } = makeTiming();
+  const run = timing.lookup();
+  clock.t = 1000; run.mark('cross');
+  run.end({});
+  clock.t = 2000; run.mark('cross');
+  assert.equal(timing.entries()[0].cross, 1000);
+});
+
+test('byVersion includes the median exact-city time', () => {
+  const { timing, clock } = makeTiming();
+  for (const ms of [2000, 4000, 9000]) {
+    clock.t = 0;
+    const run = timing.lookup();
+    clock.t = ms; run.mark('exact');
+    run.end({});
+  }
+  assert.equal(timing.byVersion()[0].exact, 4000);
+});
+
 // ---- the page -------------------------------------------------------------------------
 
 const ok = (obj) => ({ ok: true, status: 200, json: async () => obj });
@@ -212,11 +263,11 @@ function loadPage() {
       w.navigator.geolocation = { getCurrentPosition() {} };
       w.performance.now = () => clock.t;
       const realSetTimeout = w.setTimeout.bind(w);
-      w.setTimeout = (fn, ms, ...args) => (ms === 5000 || ms >= 20000 ? 0 : realSetTimeout(fn, 0, ...args));
+      w.setTimeout = (fn, ms, ...args) => (ms === 5000 || ms === 2000 || ms >= 20000 ? 0 : realSetTimeout(fn, 0, ...args));
       w.fetch = (url, init) => {
         const u = String(url);
         if (u.includes('nominatim')) {
-          if (u.includes('zoom=10')) return Promise.resolve(ok({ address: { town: 'Nicollet' } }));
+          if (u.includes('zoom=10')) return Promise.resolve(ok({ address: {} }));
           const d = defer();
           calls.nominatim.push(d);
           return d.promise;

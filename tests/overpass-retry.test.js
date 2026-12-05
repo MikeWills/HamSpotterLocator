@@ -36,7 +36,7 @@ function loadPage({ failures = 0, alwaysFail = false, failHosts = [] } = {}) {
       w.navigator.geolocation = { getCurrentPosition() {} };
       const realSetTimeout = w.setTimeout.bind(w);
       w.setTimeout = (fn, ms, ...args) => {
-        if (ms === 5000) return 0;   // the county wait: never fires here, the tests wait for the lookups
+        if (ms === 5000 || ms === 2000) return 0;   // the county wait: never fires here, the tests wait for the lookups
         if (ms >= 20000) {
           state.longTimers.push({ fn, ms });
           return 0;
@@ -112,8 +112,8 @@ test('automatic retries stop after three failures in a row', async () => {
 });
 
 test('a success resets the retry count', async () => {
-  const { w, state } = loadPage({ failures: 3 });
-  await w.fetchNominatim(44.1, -94.0); // 3 failed answers: first lookup fails, retry scheduled
+  const { w, state } = loadPage({ failures: 6 });
+  await w.fetchNominatim(44.1, -94.0); // 6 failed answers (3 attempts, 2 servers each): first lookup fails, retry scheduled
   assert.equal(state.longTimers.length, 1);
   await w.fetchNominatim(44.1, -94.0); // server recovered
   await w.fetchNominatim(44.1, -94.0);

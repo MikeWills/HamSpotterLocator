@@ -40,7 +40,7 @@ function loadPage() {
       const realSetTimeout = w.setTimeout.bind(w);
       w.setTimeout = (fn, ms, ...args) => {
         timerLog.push({ ms });
-        if (ms === 5000 || ms >= 20000) {
+        if (ms === 5000 || ms === 2000 || ms >= 20000) {
           held.push({ fn, ms });
           return 0;
         }
@@ -49,7 +49,7 @@ function loadPage() {
       w.fetch = (url, init) => {
         const u = String(url);
         if (u.includes('nominatim')) {
-          if (u.includes('zoom=10')) return Promise.resolve(ok({ address: { town: 'Nicollet' } }));
+          if (u.includes('zoom=10')) return Promise.resolve(ok({ address: {} }));
           const d = defer();
           calls.nominatim.push(d);
           return d.promise;
