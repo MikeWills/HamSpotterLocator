@@ -301,15 +301,15 @@
     word-break: break-word;
   }
 
-  /* The county is shown large: handy for HF nets and county-based awards while driving. */
-  .county-line {
-    font-size: 30px;
+  /* City, county and state: one row each, all the same size. The county matters for HF nets and
+     county-based awards while driving. */
+  .loc-line {
+    font-size: 26px;
     font-weight: 800;
     color: #1A202C;
-    line-height: 1.2;
+    line-height: 1.25;
     word-break: break-word;
   }
-  .city-line { margin-top: 8px; font-size: 18px; font-weight: 600; color: #4A5568; }
 
   .coords-grid {
     display: grid;
@@ -715,8 +715,7 @@
   html[data-theme="dark"] .card-primary { border-left-color: #3B6FC4; }
   html[data-theme="dark"] .card-label { color: #8FB4EA !important; }
   html[data-theme="dark"] .tp-card .card-label { color: #F08A8A !important; }
-  html[data-theme="dark"] .county-line { color: #FFFFFF; }
-  html[data-theme="dark"] .city-line { color: #A0AEC0; }
+  html[data-theme="dark"] .loc-line { color: #F1F5F9; }
   html[data-theme="dark"] .card-value-xl,
   html[data-theme="dark"] .card-value-lg,
   html[data-theme="dark"] .coord-value,
@@ -813,11 +812,10 @@
   </div>
 
   <div class="card">
-    <div class="card-label" style="color:#B7500B;">&#x1F3D9; County &amp; State / Nearest City</div>
-    <div class="county-line" id="county"><span class="placeholder">Acquiring&hellip;</span></div>
-    <div class="card-value-lg city-line" id="city">
-      <span class="placeholder">Acquiring&hellip;</span>
-    </div>
+    <div class="card-label" style="color:#B7500B;">&#x1F3D9; City / County / State</div>
+    <div class="loc-line" id="city"><span class="placeholder">Acquiring&hellip;</span></div>
+    <div class="loc-line" id="county">&nbsp;</div>
+    <div class="loc-line" id="state">&nbsp;</div>
     <div style="margin-top:6px; font-size:15px; color:#4A5568;" id="cityDist">&nbsp;</div>
   </div>
 
@@ -962,7 +960,7 @@
   </div>
 </section>
 
-<footer>WX0MIK &nbsp;&middot;&nbsp; Ham Spotter Locator &nbsp;&middot;&nbsp; OpenStreetMap / Nominatim / Overpass &nbsp;&middot;&nbsp; <a href="https://github.com/MikeWills/HamSpotterLocator" target="_blank" style="color:#A0AEC0;">GitHub</a> &nbsp;&middot;&nbsp; v1.25 (2026-12-04)</footer>
+<footer>WX0MIK &nbsp;&middot;&nbsp; Ham Spotter Locator &nbsp;&middot;&nbsp; OpenStreetMap / Nominatim / Overpass &nbsp;&middot;&nbsp; <a href="https://github.com/MikeWills/HamSpotterLocator" target="_blank" style="color:#A0AEC0;">GitHub</a> &nbsp;&middot;&nbsp; v1.26 (2026-12-04)</footer>
 
 <script>
 // =====================================================
@@ -1151,9 +1149,8 @@ async function fetchNominatim(lat, lon) {
 
     const county = addr.county || addr.state_district || '';
     const state  = addr.state || '';
-    let loc = county;
-    if (state) loc += (loc ? ', ' : '') + state;
-    document.getElementById('county').textContent = loc || 'Unknown';
+    document.getElementById('county').textContent = county || 'Unknown county';
+    document.getElementById('state').textContent = state;
     document.getElementById('city').textContent = 'Locating\u2026';
     document.getElementById('cityDist').textContent = '';
 
