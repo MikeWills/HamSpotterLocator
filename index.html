@@ -9,6 +9,158 @@
 <title>Ham Spotter Locator</title>
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://unpkg.com; style-src 'self' 'unsafe-inline' https://unpkg.com; connect-src https://nominatim.openstreetmap.org https://overpass-api.de; img-src 'self' https://*.tile.openstreetmap.org data:; font-src 'self';">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="anonymous">
+<script id="themeScript">
+(function () {
+  var KEY = 'hsl.themeMode';
+  var MODES = ['light', 'dark', 'auto'];
+  var BAR = { light: '#1565C0', dark: '#1B3F78' };
+
+  function create(win, doc, storage) {
+    var media = null;
+    try { media = win.matchMedia ? win.matchMedia('(prefers-color-scheme: dark)') : null; } catch (e) { media = null; }
+    var mode = 'auto';
+    try {
+      var saved = storage.getItem(KEY);
+      if (MODES.indexOf(saved) !== -1) { mode = saved; }
+    } catch (e) { /* storage blocked: keep matching the device */ }
+
+    function resolved() {
+      if (mode === 'auto') { return media && media.matches ? 'dark' : 'light'; }
+      return mode;
+    }
+
+    function markButtons() {
+      var buttons = doc.querySelectorAll('[data-theme-choice]');
+      for (var i = 0; i < buttons.length; i++) {
+        buttons[i].setAttribute('aria-pressed', buttons[i].getAttribute('data-theme-choice') === mode ? 'true' : 'false');
+      }
+    }
+
+    function apply() {
+      var theme = resolved();
+      doc.documentElement.setAttribute('data-theme', theme);
+      var bar = doc.querySelector('meta[name="theme-color"]');
+      if (bar) { bar.setAttribute('content', BAR[theme]); }
+      markButtons();
+    }
+
+    function set(value) {
+      if (MODES.indexOf(value) === -1) { return; }
+      mode = value;
+      try { storage.setItem(KEY, mode); } catch (e) { /* not remembered */ }
+      apply();
+    }
+
+    if (media && media.addEventListener) {
+      media.addEventListener('change', function () { if (mode === 'auto') { apply(); } });
+    }
+    doc.addEventListener('click', function (event) {
+      var target = event.target && event.target.closest ? event.target.closest('[data-theme-choice]') : null;
+      if (target) { set(target.getAttribute('data-theme-choice')); }
+    });
+    if (doc.readyState === 'loading') { doc.addEventListener('DOMContentLoaded', markButtons); }
+
+    return { get: function () { return mode; }, set: set, apply: apply };
+  }
+
+  window.ThemeMode = { create: create };
+  var store;
+  try { store = window.localStorage; store.getItem(KEY); } catch (e) { store = { getItem: function () { return null; }, setItem: function () {} }; }
+  window.theme = create(window, document, store);
+  window.theme.apply();
+})();
+</script>
+<script id="fixFeedScript">
+(function () {
+  var MIN_MOVE_M = 100;       // lookups again after moving at least this far...
+  var MIN_GAP_MS = 30000;     // ...but never more often than this (Nominatim / Overpass limits)
+
+  function meters(lat1, lon1, lat2, lon2) {
+    var R = 6371000;
+    var dLat = (lat2 - lat1) * Math.PI / 180;
+    var dLon = (lon2 - lon1) * Math.PI / 180;
+    var a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  }
+
+  function valid(fix) {
+    return fix && isFinite(fix.latitude) && isFinite(fix.longitude) &&
+      Math.abs(fix.latitude) <= 90 && Math.abs(fix.longitude) <= 180;
+  }
+
+  // While broadcasting, the native service reads GPS and the page shows its latest fix.
+  // show(pos) updates the coordinates; lookup(pos) also does the road / county / city lookups.
+  function create(opts) {
+    var now = opts.now || function () { return Date.now(); };
+    var active = false;
+    var lastTs = null;
+    var lookedAt = null;
+    var lookedLat = 0;
+    var lookedLon = 0;
+
+    function handle(fix) {
+      if (fix === null || fix === undefined) {
+        active = false;
+        lastTs = null;
+        lookedAt = null;   // the next fix after a restart looks everything up again
+        return;
+      }
+      if (!valid(fix)) { return; }
+      if (fix.timestamp === lastTs) { return; }
+      lastTs = fix.timestamp;
+      active = true;
+      var pos = { coords: { latitude: fix.latitude, longitude: fix.longitude, accuracy: fix.accuracy }, timestamp: fix.timestamp };
+      var t = now();
+      var doLookup = lookedAt === null ||
+        t - lookedAt >= opts.intervalMs() ||
+        (t - lookedAt >= MIN_GAP_MS && meters(lookedLat, lookedLon, fix.latitude, fix.longitude) >= MIN_MOVE_M);
+      try {
+        if (doLookup) {
+          lookedAt = t;
+          lookedLat = fix.latitude;
+          lookedLon = fix.longitude;
+          opts.lookup(pos);
+        } else {
+          opts.show(pos);
+        }
+      } catch (e) { /* keep the feed alive */ }
+    }
+
+    return { handle: handle, active: function () { return active; } };
+  }
+
+  window.FixFeed = { create: create };
+})();
+</script>
+<script id="resumeScript">
+(function () {
+  var STALE_MS = 15000;  // a position younger than this is fresh enough
+  var GAP_MS = 5000;     // several return events (visible, resume, focus) count once
+
+  function create(win, doc, opts) {
+    var now = opts.now || function () { return Date.now(); };
+    var lastCall = -Infinity;
+
+    function check() {
+      if (doc.visibilityState === 'hidden') { return; }
+      var t = now();
+      if (t - lastCall < GAP_MS) { return; }
+      var last = opts.lastUpdateAt ? opts.lastUpdateAt() : 0;
+      if (last && t - last < STALE_MS) { return; }
+      lastCall = t;
+      try { opts.refresh(); } catch (e) { /* the next return tries again */ }
+    }
+
+    doc.addEventListener('visibilitychange', check);
+    doc.addEventListener('resume', check);   // fired by the Capacitor app shell
+    win.addEventListener('focus', check);
+    return { check: check };
+  }
+
+  window.ResumeRefresh = { create: create };
+})();
+</script>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
 
@@ -123,6 +275,16 @@
     line-height: 1.3;
     word-break: break-word;
   }
+
+  /* The county is shown large: handy for HF nets and county-based awards while driving. */
+  .county-line {
+    font-size: 30px;
+    font-weight: 800;
+    color: #1A202C;
+    line-height: 1.2;
+    word-break: break-word;
+  }
+  .city-line { margin-top: 8px; font-size: 18px; font-weight: 600; color: #4A5568; }
 
   .coords-grid {
     display: grid;
@@ -391,6 +553,29 @@
     margin: 0 auto;
   }
 
+  /* ---- Phone held sideways: use the width instead of a narrow centered column ---- */
+  @media (orientation: landscape) and (max-height: 520px) {
+    header { padding: 8px 16px; }
+    main {
+      max-width: 1100px;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      align-items: start;
+      gap: 10px;
+      padding: 10px 12px 16px;
+    }
+    /* Full-width rows */
+    main > .error-banner,
+    main > #trackerPanel,
+    main > .card-primary,
+    main > .updated-row { grid-column: 1 / -1; }
+    /* Buttons: refresh + What3Words take two columns, the map button the third */
+    main > .btn-row { grid-column: span 2; }
+    main > .btn-map { grid-column: span 1; align-self: stretch; }
+    .card-value-xl { font-size: 24px; }
+    footer { max-width: 1100px; }
+  }
+
   /* ---- Native app: broadcast panel (hidden on the normal website) ---- */
   .tp-card[hidden] { display: none; }
   .tp-toggle {
@@ -424,6 +609,10 @@
   .tp-warn { margin-top: 10px; background: #FFFBEB; border: 1.5px solid #F6E05E; border-radius: 10px; padding: 10px 12px; font-size: 14px; color: #744210; font-weight: 500; line-height: 1.4; }
   .tp-warn .tp-save { margin-top: 8px; width: 100%; }
   .tp-note { margin-top: 8px; font-size: 14px; color: #2F855A; font-weight: 600; }
+  .tp-collapse-summary { cursor: pointer; margin-bottom: 0; padding: 2px 0 6px; }
+  #tpCollapse[open] > .tp-collapse-summary { margin-bottom: 8px; }
+  .tp-summary { margin-left: 6px; font-weight: 800; letter-spacing: 0.02em; color: #4A5568; }
+  .tp-summary.on { color: #C62828; }
   .tp-details { margin-top: 14px; }
   .tp-details summary { font-size: 14px; font-weight: 700; color: #1565C0; cursor: pointer; padding: 6px 0; }
   .tp-form { display: flex; flex-direction: column; gap: 6px; padding-top: 6px; }
@@ -453,9 +642,14 @@
     cursor: pointer;
   }
   .tp-save:disabled { opacity: 0.6; }
-  .tp-switches { display: flex; gap: 10px; margin-top: 12px; }
-  .tp-switch { flex: 1; display: flex; align-items: center; gap: 8px; padding: 10px 12px; border: 1.5px solid #CBD5E0; border-radius: 10px; font-size: 15px; font-weight: 700; color: #2D3748; background: #fff; }
-  .tp-switch input { width: 22px; height: 22px; }
+  .tp-switches { display: flex; flex-direction: column; margin-top: 12px; border: 1.5px solid #E2E8F0; border-radius: 12px; background: #fff; overflow: hidden; }
+  .tp-switch { display: flex; flex-direction: row-reverse; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 14px; border-bottom: 1px solid #EDF2F7; font-size: 16px; font-weight: 600; color: #2D3748; }
+  .tp-switch:last-child { border-bottom: none; }
+  .tp-switch input { -webkit-appearance: none; appearance: none; flex: none; width: 48px; height: 28px; margin: 0; border-radius: 14px; background: #CBD5E0; position: relative; cursor: pointer; transition: background 0.15s; }
+  .tp-switch input::after { content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,0.3); transition: transform 0.15s; }
+  .tp-switch input:checked { background: #2E7D32; }
+  .tp-switch input:checked::after { transform: translateX(20px); }
+  .tp-switch input:disabled { opacity: 0.5; }
   .tp-switch input:disabled + span { opacity: 0.55; }
   .tp-hint { font-size: 13px; color: #718096; line-height: 1.4; margin-top: 4px; }
   .tp-sn-who { font-size: 15px; font-weight: 600; color: #2D3748; }
@@ -464,6 +658,91 @@
   .tp-help h4 { margin: 14px 0 4px; font-size: 14px; color: #2D3748; }
   .tp-help p, .tp-help li { font-size: 14px; line-height: 1.5; color: #4A5568; margin: 0 0 6px; }
   .tp-help ol, .tp-help ul { margin: 0 0 6px; padding-left: 22px; }
+
+  /* ---- Two screens: main (location + broadcast bar) and Settings (gear in the header) ---- */
+  main[hidden], .settings-view[hidden], .tp-settings[hidden] { display: none !important; }
+  .gear-btn { flex: none; margin-left: 8px; width: 40px; height: 40px; border: none; border-radius: 50%; background: rgba(255,255,255,0.18); color: #fff; font-size: 22px; line-height: 1; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  .gear-btn:active { background: rgba(255,255,255,0.32); }
+  .settings-view { display: flex; flex-direction: column; gap: 10px; max-width: 480px; margin: 0 auto; padding: 14px 12px 24px; }
+  .tp-settings { display: flex; flex-direction: column; gap: 10px; }
+  .settings-head { display: flex; align-items: center; gap: 12px; }
+  .settings-head h2 { font-size: 22px; font-weight: 800; color: inherit; }
+  .settings-back { border: none; border-radius: 8px; background: #E2E8F0; color: #2D3748; font-size: 15px; font-weight: 700; padding: 10px 14px; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  .tp-services { font-weight: 700; }
+  .tp-help-card .tp-details { margin-top: 0; }
+  @media (orientation: landscape) and (max-height: 520px) { .settings-view { max-width: 760px; } }
+  html[data-theme="dark"] .settings-back { background: #343A44; color: #F1F3F5; }
+
+  /* ---- Theme: light / dark / match device (the html data-theme attribute is set by ThemeMode) ---- */
+  .theme-row { display: flex; align-items: center; gap: 8px; background: #fff; border-radius: 10px; padding: 10px 12px; }
+  .theme-row > span { font-size: 14px; font-weight: 600; color: #4A5568; margin-right: auto; }
+  .theme-btn { background: #E2E8F0; color: #2D3748; border: none; border-radius: 6px; padding: 8px 12px; font-size: 13px; font-weight: 700; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  .theme-btn[aria-pressed="true"] { background: #1565C0; color: #fff; }
+
+  html[data-theme="dark"] { color-scheme: dark; }
+  html[data-theme="dark"] body { background: #16191E; color: #E6E9ED; }
+  html[data-theme="dark"] header { background: #1B3F78; }
+  html[data-theme="dark"] .card,
+  html[data-theme="dark"] .card-primary,
+  html[data-theme="dark"] .interval-row,
+  html[data-theme="dark"] .theme-row,
+  html[data-theme="dark"] .tp-switches { background: #22262D; }
+  html[data-theme="dark"] .card-primary { border-left-color: #3B6FC4; }
+  html[data-theme="dark"] .card-label { color: #8FB4EA !important; }
+  html[data-theme="dark"] .tp-card .card-label { color: #F08A8A !important; }
+  html[data-theme="dark"] .county-line { color: #FFFFFF; }
+  html[data-theme="dark"] .city-line { color: #A0AEC0; }
+  html[data-theme="dark"] .card-value-xl,
+  html[data-theme="dark"] .card-value-lg,
+  html[data-theme="dark"] .coord-value,
+  html[data-theme="dark"] .w3w-value { color: #F1F3F5; }
+  html[data-theme="dark"] main [style*="color:#4A5568"] { color: #A0AEC0 !important; }
+  html[data-theme="dark"] .coord-label,
+  html[data-theme="dark"] .accuracy-bar,
+  html[data-theme="dark"] .interval-row label,
+  html[data-theme="dark"] .interval-row span,
+  html[data-theme="dark"] .theme-row > span,
+  html[data-theme="dark"] .w3w-note,
+  html[data-theme="dark"] .tp-hint,
+  html[data-theme="dark"] .tp-summary,
+  html[data-theme="dark"] .tp-status { color: #A8B0BC; }
+  html[data-theme="dark"] .tp-summary.on { color: #F08A8A; }
+  html[data-theme="dark"] .accuracy-bar,
+  html[data-theme="dark"] .w3w-note { border-top-color: #3A404A; }
+  html[data-theme="dark"] .placeholder,
+  html[data-theme="dark"] .updated-row,
+  html[data-theme="dark"] footer { color: #6B7788; }
+  html[data-theme="dark"] .accuracy-val { color: #E0A33A; }
+  html[data-theme="dark"] .interval-row input[type=number],
+  html[data-theme="dark"] .tp-form input,
+  html[data-theme="dark"] .tp-form select { background: #16191E; color: #F1F3F5; border-color: #404651; }
+  html[data-theme="dark"] .btn-set,
+  html[data-theme="dark"] .theme-btn { background: #343A44; color: #F1F3F5; }
+  html[data-theme="dark"] .theme-btn[aria-pressed="true"] { background: #2F5FB0; color: #fff; }
+  html[data-theme="dark"] .btn-refresh,
+  html[data-theme="dark"] .tp-save { background: #2F5FB0; }
+  html[data-theme="dark"] .btn-w3w { background: #A3203F; }
+  html[data-theme="dark"] .btn-map { background: #343A44; }
+  html[data-theme="dark"] .tp-toggle { background: #343A44; color: #F1F3F5; }
+  html[data-theme="dark"] .tp-toggle.on { background: #A02828; color: #fff; }
+  html[data-theme="dark"] .tp-switches { border-color: #3A404A; }
+  html[data-theme="dark"] .tp-switch { color: #CBD5E0; border-bottom-color: #343A44; }
+  html[data-theme="dark"] .tp-switch input { background: #566070; }
+  html[data-theme="dark"] .tp-switch input:checked { background: #2E7D32; }
+  html[data-theme="dark"] .tp-details summary,
+  html[data-theme="dark"] .tp-link,
+  html[data-theme="dark"] .w3w-note a { color: #8FB4EA; }
+  html[data-theme="dark"] .tp-help h4,
+  html[data-theme="dark"] .tp-sn-who,
+  html[data-theme="dark"] .tp-form label { color: #CBD5E0; }
+  html[data-theme="dark"] .tp-help p,
+  html[data-theme="dark"] .tp-help li { color: #9AA6B8; }
+  html[data-theme="dark"] .tp-error,
+  html[data-theme="dark"] .error-banner { background: #2A1517; border-color: #5C2A2E; color: #F2A0A0; }
+  html[data-theme="dark"] .tp-warn { background: #2A2412; border-color: #5C4E1E; color: #E8D18A; }
+  html[data-theme="dark"] .tp-note { color: #7BC79A; }
+  html[data-theme="dark"] .w3w-note code { background: #1F2733; color: #CBD5E0; }
+  html[data-theme="dark"] .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(0.8) contrast(0.9); }
 </style>
 </head>
 <body>
@@ -478,20 +757,19 @@
     <div class="status-dot" id="statusDot"></div>
     <span id="statusText">INIT</span>
   </div>
+  <button id="settingsBtn" class="gear-btn" type="button" aria-label="Settings">&#x2699;</button>
 </header>
 
-<main>
+<main id="mainView">
 
   <div class="error-banner" id="errorBanner"></div>
 
   <!-- Shown only inside the native Android app, where the Tracker plugin exists. -->
   <section id="trackerPanel" class="card tp-card" hidden>
-    <div class="card-label" style="color:#C62828;">&#x1F4E1; Broadcast my position (APRS-IS)</div>
+    <details id="tpCollapse" open>
+    <summary class="card-label tp-collapse-summary" style="color:#C62828;">&#x1F4E1; Broadcast my position <span id="tpSummary" class="tp-summary">&#x25CB; OFF</span></summary>
     <button id="tpToggle" class="tp-toggle" type="button" aria-pressed="false">BROADCAST OFF &mdash; tap to start</button>
-    <div class="tp-switches">
-      <label class="tp-switch"><input id="tpAprsOn" type="checkbox" checked><span>APRS-IS</span></label>
-      <label class="tp-switch"><input id="tpSnOn" type="checkbox" disabled><span>Spotter Network</span></label>
-    </div>
+    <div id="tpServices" class="tp-status tp-services" aria-live="polite">Sending to: APRS-IS</div>
     <div id="tpStatus" class="tp-status" aria-live="polite">Not broadcasting</div>
     <div id="tpSnStatus" class="tp-status" aria-live="polite">Spotter Network: off</div>
     <div id="tpError" class="tp-error" role="alert" hidden></div>
@@ -499,8 +777,83 @@
       <div>To keep broadcasting if Android restarts the app, set Location to &ldquo;Allow all the time&rdquo;.</div>
       <button id="tpBackgroundBtn" class="tp-save" type="button">Allow location all the time</button>
     </div>
-    <details class="tp-details">
-      <summary>Broadcast settings</summary>
+    </details>
+  </section>
+
+  <div class="card-primary">
+    <div class="card-label">&#x1F4CD; Nearest Intersection / Road</div>
+    <div class="card-value-xl" id="intersection">
+      <span class="placeholder">Acquiring location&hellip;</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-label" style="color:#B7500B;">&#x1F3D9; County &amp; State / Nearest City</div>
+    <div class="county-line" id="county"><span class="placeholder">Acquiring&hellip;</span></div>
+    <div class="card-value-lg city-line" id="city">
+      <span class="placeholder">Acquiring&hellip;</span>
+    </div>
+    <div style="margin-top:6px; font-size:15px; color:#4A5568;" id="cityDist">&nbsp;</div>
+  </div>
+
+  <div class="card">
+    <div class="card-label" style="color:#0D6E6E;">&#x1F4F6; Maidenhead Grid Square</div>
+    <div class="card-value-lg" id="gridSquare">
+      <span class="placeholder">Acquiring&hellip;</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-label" style="color:#553C9A;">&#x1F6F0; GPS Coordinates</div>
+    <div class="coords-grid">
+      <div>
+        <div class="coord-label">Latitude</div>
+        <div class="coord-value" id="lat">—</div>
+      </div>
+      <div>
+        <div class="coord-label">Longitude</div>
+        <div class="coord-value" id="lon">—</div>
+      </div>
+    </div>
+    <div class="accuracy-bar">
+      <span>GPS Accuracy</span>
+      <span class="accuracy-val" id="accuracy">—</span>
+    </div>
+  </div>
+
+  <div class="updated-row" id="updatedRow">&nbsp;</div>
+
+  <div class="btn-row">
+    <button class="btn-refresh" id="refreshBtn" onclick="forceRefresh()">&#8635; Refresh</button>
+    <button class="btn-w3w" onclick="openW3W()">&#x1F310; What3Words</button>
+  </div>
+
+  <button class="btn-map" id="mapToggle" onclick="toggleMap()">&#x1F5FA; Show Map</button>
+
+  <div id="mapContainer">
+    <div id="map"></div>
+    <button class="btn-map-close" onclick="toggleMap()" title="Close map">&#x2715;</button>
+  </div>
+
+</main>
+
+<!-- Second screen, opened with the gear in the header. The main screen stays about location and the broadcast button. -->
+<section id="settingsView" class="settings-view" hidden>
+  <div class="settings-head">
+    <button id="settingsBack" class="settings-back" type="button">&#x2039; Back</button>
+    <h2>Settings</h2>
+  </div>
+  <div id="tpSettings" class="tp-settings" hidden>
+    <div class="card">
+      <div class="card-label">&#x1F4E1; Broadcast to</div>
+      <div class="tp-switches">
+      <label class="tp-switch"><input id="tpAprsOn" type="checkbox" checked><span>APRS-IS</span></label>
+      <label class="tp-switch"><input id="tpSnOn" type="checkbox" disabled><span>Spotter Network</span></label>
+      <label class="tp-switch"><input id="tpKeepAwake" type="checkbox"><span>Keep screen on</span></label>
+    </div>
+    </div>
+    <div class="card">
+      <div class="card-label">Broadcast settings</div>
       <div class="tp-form">
         <label for="tpCallsign">Callsign-SSID</label>
         <input id="tpCallsign" type="text" autocapitalize="characters" autocomplete="off" spellcheck="false" maxlength="9" placeholder="for example WX0MIK-2">
@@ -534,13 +887,29 @@
         </div>
         <div class="tp-hint">Your password is used once to log in and is never stored. Your marker may linger on the Spotter Network map for about 3 hours after you stop.</div>
       </div>
-    </details>
+    </div>
+  </div>
+  <div class="interval-row">
+    <label for="intervalInput">Auto-refresh</label>
+    <input type="number" id="intervalInput" min="1" max="60" value="5">
+    <span>min</span>
+    <button class="btn-set" onclick="applyInterval()">Set</button>
+  </div>
+
+  <div class="theme-row" id="themeRow">
+    <span>Theme</span>
+    <button type="button" class="theme-btn" data-theme-choice="light" aria-pressed="false">Light</button>
+    <button type="button" class="theme-btn" data-theme-choice="dark" aria-pressed="false">Dark</button>
+    <button type="button" class="theme-btn" data-theme-choice="auto" aria-pressed="true">Match device</button>
+  </div>
+
+  <div class="card tp-help-card">
     <details id="tpHelp" class="tp-details tp-help">
       <summary>Help</summary>
       <div id="tpHelpStart">
         <h4>Getting started</h4>
         <ol>
-          <li>Open &ldquo;Broadcast settings&rdquo;, enter your callsign with an SSID (for example WX0MIK-2) and your APRS-IS passcode, then tap Save settings.</li>
+          <li>Tap the gear button at the top, then in Settings enter your callsign with an SSID (for example WX0MIK-2) and your APRS-IS passcode, then tap Save settings.</li>
           <li>Optional: log in to Spotter Network under &ldquo;Spotter Network account&rdquo;, then tick the Spotter Network box.</li>
           <li>Tap the big button. Allow location and notifications when Android asks.</li>
           <li>Tap &ldquo;Allow location all the time&rdquo; and choose &ldquo;Allow all the time&rdquo;, so Android can restart tracking if it stops the app.</li>
@@ -553,6 +922,7 @@
       </div>
       <div id="tpHelpBattery">
         <h4>Keeping it running</h4>
+        <p><strong>Keep the phone plugged in to a charger or car power while broadcasting.</strong> Tracking uses GPS and the network all the time, and a phone that is plugged in is far less likely to be stopped or to run flat in the middle of a storm. </p>
         <p>Some phones stop background apps to save battery. On a Samsung phone, open Settings, then Apps, then Ham Spotter Locator, then Battery, and choose Unrestricted. Leave the &ldquo;BROADCASTING&rdquo; notification alone: Android needs it to let the app keep tracking.</p>
       </div>
       <div id="tpHelpStop">
@@ -564,73 +934,10 @@
         <p>APRS-IS and Spotter Network are public. Anyone can see where you are while you broadcast. Your position goes only to the services you have ticked, straight from your phone. Your Spotter Network password is never stored, and your APRS passcode and Spotter Network application ID are kept encrypted on this phone. The page&rsquo;s road and city lookups still use OpenStreetMap services, as on the website.</p>
       </div>
     </details>
-  </section>
-
-  <div class="card-primary">
-    <div class="card-label">&#x1F4CD; Nearest Intersection / Road</div>
-    <div class="card-value-xl" id="intersection">
-      <span class="placeholder">Acquiring location&hellip;</span>
-    </div>
   </div>
+</section>
 
-  <div class="card">
-    <div class="card-label" style="color:#B7500B;">&#x1F3D9; Nearest City / County &amp; State</div>
-    <div class="card-value-lg" id="city">
-      <span class="placeholder">Acquiring&hellip;</span>
-    </div>
-    <div style="margin-top:4px; font-size:16px; color:#4A5568; font-weight:500;" id="county">&nbsp;</div>
-    <div style="margin-top:6px; font-size:15px; color:#4A5568;" id="cityDist">&nbsp;</div>
-  </div>
-
-  <div class="card">
-    <div class="card-label" style="color:#0D6E6E;">&#x1F4F6; Maidenhead Grid Square</div>
-    <div class="card-value-lg" id="gridSquare">
-      <span class="placeholder">Acquiring&hellip;</span>
-    </div>
-  </div>
-
-  <div class="card">
-    <div class="card-label" style="color:#553C9A;">&#x1F6F0; GPS Coordinates</div>
-    <div class="coords-grid">
-      <div>
-        <div class="coord-label">Latitude</div>
-        <div class="coord-value" id="lat">—</div>
-      </div>
-      <div>
-        <div class="coord-label">Longitude</div>
-        <div class="coord-value" id="lon">—</div>
-      </div>
-    </div>
-    <div class="accuracy-bar">
-      <span>GPS Accuracy</span>
-      <span class="accuracy-val" id="accuracy">—</span>
-    </div>
-  </div>
-
-  <div class="updated-row" id="updatedRow">&nbsp;</div>
-
-  <div class="interval-row">
-    <label for="intervalInput">Auto-refresh</label>
-    <input type="number" id="intervalInput" min="1" max="60" value="5">
-    <span>min</span>
-    <button class="btn-set" onclick="applyInterval()">Set</button>
-  </div>
-
-  <div class="btn-row">
-    <button class="btn-refresh" id="refreshBtn" onclick="forceRefresh()">&#8635; Refresh</button>
-    <button class="btn-w3w" onclick="openW3W()">&#x1F310; What3Words</button>
-  </div>
-
-  <button class="btn-map" id="mapToggle" onclick="toggleMap()">&#x1F5FA; Show Map</button>
-
-  <div id="mapContainer">
-    <div id="map"></div>
-    <button class="btn-map-close" onclick="toggleMap()" title="Close map">&#x2715;</button>
-  </div>
-
-</main>
-
-<footer>WX0MIK &nbsp;&middot;&nbsp; Ham Spotter Locator &nbsp;&middot;&nbsp; OpenStreetMap / Nominatim / Overpass &nbsp;&middot;&nbsp; <a href="https://github.com/MikeWills/HamSpotterLocator" target="_blank" style="color:#A0AEC0;">GitHub</a> &nbsp;&middot;&nbsp; v1.12 (2026-12-04)</footer>
+<footer>WX0MIK &nbsp;&middot;&nbsp; Ham Spotter Locator &nbsp;&middot;&nbsp; OpenStreetMap / Nominatim / Overpass &nbsp;&middot;&nbsp; <a href="https://github.com/MikeWills/HamSpotterLocator" target="_blank" style="color:#A0AEC0;">GitHub</a> &nbsp;&middot;&nbsp; v1.22 (2026-12-04)</footer>
 
 <script>
 // =====================================================
@@ -676,9 +983,8 @@ function formatTime(d) {
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
-function onPosition(pos) {
-  hideError();
-  setStatus('loading', 'RESOLVING');
+// Shows coordinates, grid square and the map only (no lookups).
+function showFix(pos) {
   const { latitude: lat, longitude: lon, accuracy: acc } = pos.coords;
   document.getElementById('lat').textContent = lat.toFixed(6);
   document.getElementById('lon').textContent = lon.toFixed(6);
@@ -686,6 +992,13 @@ function onPosition(pos) {
   document.getElementById('gridSquare').textContent = toMaidenhead(lat, lon);
   lastLat = lat; lastLon = lon;
   updateMap(lat, lon, acc);
+}
+
+function onPosition(pos) {
+  hideError();
+  setStatus('loading', 'RESOLVING');
+  const { latitude: lat, longitude: lon } = pos.coords;
+  showFix(pos);
   clearTimeout(nominatimTimer);
   nominatimTimer = setTimeout(() => {
     fetchNominatim(lat, lon);
@@ -883,6 +1196,15 @@ function openW3W() {
 let autoTimer = null;
 let watchId  = null;
 
+// While broadcasting inside the app, the native service reads GPS and the panel hands its latest
+// fix here, so the page does not run a second GPS reader.
+const fixFeed = FixFeed.create({
+  show: showFix,
+  lookup: onPosition,
+  intervalMs: () => intervalMinutes * 60 * 1000
+});
+window.fixFeed = fixFeed;
+
 let pendingCalls = 0;
 
 function setRefreshBusy(busy) {
@@ -916,9 +1238,22 @@ function applyInterval() {
   document.getElementById('intervalInput').blur();
 }
 
+// Read GPS now and restart the timer, so the next tick is a full interval away.
+function refreshNow() {
+  if (fixFeed.active()) return;
+  if (!navigator.geolocation) return;
+  navigator.geolocation.getCurrentPosition(onPosition, onError, {
+    enableHighAccuracy: true,
+    maximumAge: 0,
+    timeout: 15000
+  });
+  startAutoRefresh();
+}
+
 function startAutoRefresh() {
   if (autoTimer) clearInterval(autoTimer);
   autoTimer = setInterval(() => {
+    if (fixFeed.active()) return;   // the native service is supplying the position
     if (navigator.geolocation) {
       navigator.geolocation.getCurrentPosition(onPosition, onError, {
         enableHighAccuracy: true,
@@ -971,6 +1306,75 @@ if (!navigator.geolocation) {
   });
   startAutoRefresh();
 }
+
+// Timers are throttled while the screen is off, so read GPS again as soon as the app is back.
+ResumeRefresh.create(window, document, {
+  refresh: refreshNow,
+  lastUpdateAt: function () { return lastUpdateTime ? lastUpdateTime.getTime() : 0; }
+});
+</script>
+<script id="viewScript">
+(function () {
+  function create(win, doc) {
+    var isOpen = false;
+    var pushed = false;
+
+    function render() {
+      var main = doc.getElementById('mainView');
+      var view = doc.getElementById('settingsView');
+      if (!main || !view) { return; }
+      main.hidden = isOpen;
+      view.hidden = !isOpen;
+      doc.documentElement.scrollTop = 0;
+      doc.body.scrollTop = 0;
+    }
+
+    function open() {
+      if (isOpen) { return; }
+      isOpen = true;
+      pushed = true;
+      try { win.location.hash = '#settings'; } catch (e) { /* the screen still switches */ }
+      render();
+    }
+
+    function close() {
+      if (!isOpen) { return; }
+      isOpen = false;
+      render();
+      try {
+        if (pushed) {
+          pushed = false;
+          win.history.back();
+        } else {
+          win.history.replaceState(null, '', win.location.pathname + win.location.search);
+        }
+      } catch (e) { /* already on the main screen */ }
+    }
+
+    // The device back button (or browser back) arrives as a history change.
+    win.addEventListener('hashchange', function () {
+      var wanted = win.location.hash === '#settings';
+      if (wanted !== isOpen) {
+        isOpen = wanted;
+        if (!wanted) { pushed = false; }
+        render();
+      }
+    });
+
+    doc.addEventListener('click', function (event) {
+      var target = event.target && event.target.closest ? event.target.closest('#settingsBtn, #settingsBack') : null;
+      if (!target) { return; }
+      if (target.id === 'settingsBtn' && !isOpen) { open(); } else { close(); }
+    });
+
+    if (win.location.hash === '#settings') { isOpen = true; }
+    render();
+    return { open: open, close: close, isOpen: function () { return isOpen; } };
+  }
+
+  window.ViewNav = { create: create };
+  window.viewNav = create(window, document);
+})();
 </script>
 <script id="trackerPanelScript">
 // =====================================================
@@ -1010,8 +1414,12 @@ if (!navigator.geolocation) {
     var snLoggedIn = $('tpSnLoggedIn');
     var snLoginBtn = $('tpSnLoginBtn');
     var snLogoutBtn = $('tpSnLogoutBtn');
+    var summaryEl = $('tpSummary');
+    var keepAwake = $('tpKeepAwake');
+    var servicesEl = $('tpServices');
 
     var lastState = null;
+    var lastFixKey = 'none';
     var localError = null;
     var busy = false;
 
@@ -1108,6 +1516,13 @@ if (!navigator.geolocation) {
       }
       snStatusEl.textContent = snText;
 
+      var names = [];
+      if (aprsEnabled) { names.push('APRS-IS'); }
+      if (snEnabled) { names.push('Spotter Network'); }
+      servicesEl.textContent = names.length
+        ? 'Sending to: ' + names.join(' + ')
+        : 'No service selected. Tap the gear button to choose one.';
+
       var permissions = state.permissions || {};
       backgroundBox.hidden = !(permissions.backgroundLocation && permissions.backgroundLocation !== 'granted');
 
@@ -1122,6 +1537,21 @@ if (!navigator.geolocation) {
       }
       errorEl.textContent = message || '';
       errorEl.hidden = !message;
+      summaryEl.textContent = (running ? '● BROADCASTING' : '○ OFF') + (message ? ' · problem, open to see' : '');
+      summaryEl.classList.toggle('on', running);
+      keepAwake.checked = !!settings.keepScreenOn;
+      deliverFix(status);
+    }
+
+    // The service's latest position goes to the page once per new fix, and null when it stops.
+    function deliverFix(status) {
+      var fix = status.running && status.lastFix ? status.lastFix : null;
+      var key = fix ? String(fix.timestamp) : 'none';
+      if (key === lastFixKey) { return; }
+      lastFixKey = key;
+      if (typeof opts.onFix === 'function') {
+        try { opts.onFix(fix); } catch (e) { /* the page keeps working */ }
+      }
     }
 
     function accept(state) {
@@ -1223,6 +1653,20 @@ if (!navigator.geolocation) {
       if (running) { onSave(); }
     }
 
+    // Keeps the screen on while the app is open. Applies at once, whether or not broadcasting.
+    async function onKeepAwake() {
+      var wanted = keepAwake.checked;
+      localError = null;
+      try {
+        accept(await plugin.setKeepScreenOn({ enabled: wanted }));
+      } catch (e) {
+        keepAwake.checked = !wanted;
+        localError = errMsg(e);
+        render(lastState || { status: {} });
+        keepAwake.checked = !wanted;
+      }
+    }
+
     function poll() {
       if (busy) { return; }
       plugin.getState().then(function (state) {
@@ -1231,6 +1675,12 @@ if (!navigator.geolocation) {
       }).catch(function () { /* keep showing the last known state */ });
     }
 
+    // Timers are throttled while the screen is off: read the state as soon as the app is back.
+    doc.addEventListener('visibilitychange', function () {
+      if (doc.visibilityState !== 'hidden') { poll(); }
+    });
+    doc.addEventListener('resume', poll);
+
     toggle.addEventListener('click', onToggle);
     saveBtn.addEventListener('click', onSave);
     backgroundBtn.addEventListener('click', onBackground);
@@ -1238,6 +1688,7 @@ if (!navigator.geolocation) {
     snLogoutBtn.addEventListener('click', onSnLogout);
     aprsOn.addEventListener('change', onSwitch);
     snOn.addEventListener('change', onSwitch);
+    keepAwake.addEventListener('change', onKeepAwake);
 
     return plugin.getState().then(function (state) {
       fillForm(state);
@@ -1248,6 +1699,8 @@ if (!navigator.geolocation) {
       render({ status: {} });
     }).then(function () {
       panel.hidden = false;
+      var settingsBody = $('tpSettings');
+      if (settingsBody) { settingsBody.hidden = false; }
     });
   }
 
@@ -1272,7 +1725,9 @@ if (!navigator.geolocation) {
     if (!plugin && typeof cap.registerPlugin === 'function') {
       plugin = cap.registerPlugin('Tracker');
     }
-    window.TrackerPanel.ready = plugin ? init(document, plugin) : showUnavailable(document);
+    window.TrackerPanel.ready = plugin
+      ? init(document, plugin, { onFix: function (fix) { if (window.fixFeed) { window.fixFeed.handle(fix); } } })
+      : showUnavailable(document);
   }
 })();
 </script>

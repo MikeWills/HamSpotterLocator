@@ -16,7 +16,10 @@ afterEach(() => {
 });
 
 const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
-const section = (html.match(/<section id="trackerPanel"[\s\S]*?<\/section>/) || [])[0];
+// The broadcast bar (main screen) and the settings screen are separate sections of the page.
+const barSection = (html.match(/<section id="trackerPanel"[\s\S]*?<\/section>/) || [])[0];
+const settingsSection = (html.match(/<section id="settingsView"[\s\S]*?<\/section>/) || [])[0];
+const section = barSection && settingsSection ? barSection + settingsSection : undefined;
 const script = (html.match(/<script id="trackerPanelScript">([\s\S]*?)<\/script>/) || [])[1];
 
 function baseState(overrides = {}) {
@@ -35,9 +38,10 @@ function baseState(overrides = {}) {
       snLoggedIn: false,
       snUsername: '',
       snMarker: '',
+      keepScreenOn: false,
       ...(overrides.settings || {}),
     },
-    status: { running: false, lastSentAt: -1, nextSendAt: -1, lastError: null, snLastSentAt: -1, snNextSendAt: -1, snLastError: null, ...(overrides.status || {}) },
+    status: { running: false, lastFix: null, lastSentAt: -1, nextSendAt: -1, lastError: null, snLastSentAt: -1, snNextSendAt: -1, snLastError: null, ...(overrides.status || {}) },
     permissions: { location: 'granted', notifications: 'granted', backgroundLocation: 'granted', ...(overrides.permissions || {}) },
     allowedIntervals: [1, 2, 5, 10, 15],
   };
@@ -84,6 +88,12 @@ function makePlugin(stateOverrides = {}, behaviour = {}) {
     plugin.state.settings.snUsername = '';
     return snapshot();
   };
+  plugin.setKeepScreenOn = async (values) => {
+    plugin.calls.push(['setKeepScreenOn', values]);
+    if (behaviour.setKeepScreenOn) await behaviour.setKeepScreenOn(values);
+    plugin.state.settings.keepScreenOn = !!values.enabled;
+    return snapshot();
+  };
   plugin.stop = async () => {
     plugin.calls.push(['stop']);
     plugin.state.status.running = false;
@@ -115,7 +125,7 @@ function load({ plugin } = {}) {
 }
 
 /** Loads the panel and runs init with a captured poll timer. */
-async function ready(stateOverrides = {}, behaviour = {}) {
+async function ready(stateOverrides = {}, behaviour = {}, opts = {}) {
   const plugin = makePlugin(stateOverrides, behaviour);
   const w = load();
   const timers = [];
@@ -124,6 +134,7 @@ async function ready(stateOverrides = {}, behaviour = {}) {
       timers.push({ fn, ms });
       return timers.length;
     },
+    ...opts,
   });
   const $ = (id) => w.document.getElementById(id);
   return { w, plugin, timers, $ };
@@ -634,7 +645,7 @@ test('polling does not overwrite a Spotter Network username being typed', async 
 
 test('the Spotter Network section warns that the marker lingers after you stop', async () => {
   const { $ } = await ready();
-  assert.match($('trackerPanel').textContent, /linger/i);
+  assert.match($('settingsView').textContent, /linger/i);
 });
 
 test('APRS-IS off is mentioned in the status line', async () => {
@@ -655,13 +666,13 @@ test('an older plugin without Spotter Network fields still works', async () => {
 
 // ---- built-in help ------------------------------------------------------------
 
-test('help is part of the panel and collapsed by default', async () => {
+test('help is on the settings screen and collapsed by default', async () => {
   const { $ } = await ready();
   assert.ok($('tpHelp'), 'expected <details id="tpHelp">');
   assert.equal($('tpHelp').tagName, 'DETAILS');
   assert.equal($('tpHelp').open, false);
   assert.match($('tpHelp').querySelector('summary').textContent, /help/i);
-  assert.ok($('trackerPanel').contains($('tpHelp')));
+  assert.ok($('settingsView').contains($('tpHelp')));
 });
 
 test('help has a section for each topic', async () => {
@@ -713,4 +724,141 @@ test('help is plain text with no links or scripts', async () => {
   const { $ } = await ready();
   assert.equal($('tpHelp').querySelector('a'), null);
   assert.equal($('tpHelp').querySelector('script'), null);
+});
+
+// ---- collapsible panel and keep-screen-on -----------------------------------------------
+
+test('the panel can be collapsed and starts open', async () => {
+  const { $ } = await ready();
+  const body = $('tpCollapse');
+  assert.equal(body.tagName, 'DETAILS');
+  assert.equal(body.open, true);
+  assert.ok($('tpToggle').closest('#tpCollapse'), 'the big toggle lives inside the collapsible part');
+});
+
+test('the collapsed summary line shows the broadcast state', async () => {
+  const off = await ready();
+  assert.match(off.$('tpSummary').textContent, /OFF/);
+  const on = await ready({ status: { running: true } });
+  assert.match(on.$('tpSummary').textContent, /BROADCASTING/);
+});
+
+test('the collapsed summary line shows the last error state', async () => {
+  const { $ } = await ready({ status: { running: true, lastError: 'Network error' } });
+  assert.match($('tpSummary').textContent, /problem/i);
+});
+
+test('keep screen on starts unticked and follows the saved setting', async () => {
+  assert.equal((await ready()).$('tpKeepAwake').checked, false);
+  assert.equal((await ready({ settings: { keepScreenOn: true } })).$('tpKeepAwake').checked, true);
+});
+
+test('ticking keep screen on tells the plugin, even when not broadcasting', async () => {
+  const { $, plugin } = await ready();
+  $('tpKeepAwake').checked = true;
+  change($('tpKeepAwake'));
+  await tick();
+  assert.deepEqual(JSON.parse(JSON.stringify(plugin.calls.filter((c) => c[0] === 'setKeepScreenOn').map((c) => c[1]))), [{ enabled: true }]);
+  assert.equal(plugin.names().includes('start'), false);
+  assert.equal(plugin.names().includes('saveSettings'), false);
+});
+
+test('unticking keep screen on tells the plugin', async () => {
+  const { $, plugin } = await ready({ settings: { keepScreenOn: true } });
+  $('tpKeepAwake').checked = false;
+  change($('tpKeepAwake'));
+  await tick();
+  assert.deepEqual(JSON.parse(JSON.stringify(plugin.calls.filter((c) => c[0] === 'setKeepScreenOn').map((c) => c[1]))), [{ enabled: false }]);
+});
+
+test('a failed keep screen on change is undone and explained', async () => {
+  const { $ } = await ready({}, { setKeepScreenOn: async () => { throw new Error('No window'); } });
+  $('tpKeepAwake').checked = true;
+  change($('tpKeepAwake'));
+  await tick();
+  assert.equal($('tpKeepAwake').checked, false);
+  assert.match($('tpError').textContent, /No window/);
+});
+
+test('help recommends keeping the phone plugged in while broadcasting', async () => {
+  const { $ } = await ready();
+  assert.match($('tpHelpBattery').textContent, /plugged in/i);
+  assert.match($('tpHelpBattery').textContent, /charger|power/i);
+});
+
+// ---- compact bar on the main screen ------------------------------------------------------
+
+test('the broadcast bar says which services are on', async () => {
+  const both = await ready({ settings: { aprsEnabled: true, snEnabled: true, snLoggedIn: true } });
+  assert.match(both.$('tpServices').textContent, /APRS-IS/);
+  assert.match(both.$('tpServices').textContent, /Spotter Network/);
+  const aprsOnly = await ready({ settings: { aprsEnabled: true, snEnabled: false } });
+  assert.match(aprsOnly.$('tpServices').textContent, /APRS-IS/);
+  assert.doesNotMatch(aprsOnly.$('tpServices').textContent, /Spotter Network/);
+});
+
+test('the broadcast bar warns when no service is selected', async () => {
+  const { $ } = await ready({ settings: { aprsEnabled: false, snEnabled: false } });
+  assert.match($('tpServices').textContent, /no service|none/i);
+});
+
+test('the broadcast settings are revealed when the app panel starts', async () => {
+  const { $ } = await ready();
+  assert.equal($('tpSettings').hidden, false);
+});
+
+// ---- the native fix is handed to the page --------------------------------------------------
+
+const FIX = { latitude: 44.1, longitude: -94.03, accuracy: 7, timestamp: 111 };
+const pollOnce = async (timers) => { timers[0].fn(); await tick(); await tick(); };
+
+test('a running service fix is handed to the page', async () => {
+  const seen = [];
+  await ready({ status: { running: true, lastFix: FIX } }, {}, { onFix: (f) => seen.push(JSON.parse(JSON.stringify(f))) });
+  assert.deepEqual(seen, [FIX]);
+});
+
+test('no fix means the page is not called', async () => {
+  const seen = [];
+  await ready({ status: { running: true, lastFix: null } }, {}, { onFix: (f) => seen.push(f) });
+  assert.equal(seen.length, 0);
+});
+
+test('a fix is ignored when the service is not running', async () => {
+  const seen = [];
+  await ready({ status: { running: false, lastFix: FIX } }, {}, { onFix: (f) => seen.push(f) });
+  assert.equal(seen.length, 0);
+});
+
+test('the same fix is handed over once, a newer one again', async () => {
+  const seen = [];
+  const { plugin, timers } = await ready({ status: { running: true, lastFix: FIX } }, {}, { onFix: (f) => seen.push(JSON.parse(JSON.stringify(f))) });
+  await pollOnce(timers);
+  assert.equal(seen.length, 1);
+  plugin.state.status.lastFix = { ...FIX, latitude: 44.2, timestamp: 222 };
+  await pollOnce(timers);
+  assert.equal(seen.length, 2);
+  assert.equal(seen[1].timestamp, 222);
+});
+
+test('stopping tells the page the feed ended', async () => {
+  const seen = [];
+  const { plugin, timers } = await ready({ status: { running: true, lastFix: FIX } }, {}, { onFix: (f) => seen.push(f && JSON.parse(JSON.stringify(f))) });
+  plugin.state.status.running = false;
+  await pollOnce(timers);
+  assert.equal(seen[seen.length - 1], null);
+});
+
+test('a page that does not listen for fixes is fine', async () => {
+  const { $ } = await ready({ status: { running: true, lastFix: FIX } });
+  assert.ok($('tpStatus'));
+});
+
+test('coming back to the foreground reads the state at once', async () => {
+  const { w, plugin } = await ready({ status: { running: true, lastFix: FIX } });
+  const before = plugin.calls.filter((c) => c[0] === 'getState').length;
+  Object.defineProperty(w.document, 'visibilityState', { get: () => 'visible', configurable: true });
+  w.document.dispatchEvent(new w.Event('visibilitychange'));
+  await tick();
+  assert.equal(plugin.calls.filter((c) => c[0] === 'getState').length, before + 1);
 });
