@@ -7,8 +7,8 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <title>Ham Spotter Locator</title>
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://unpkg.com; style-src 'self' 'unsafe-inline' https://unpkg.com; connect-src https://nominatim.openstreetmap.org https://overpass-api.de https://overpass.openstreetmap.fr; img-src 'self' https://*.tile.openstreetmap.org data:; font-src 'self';">
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="anonymous">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src https://nominatim.openstreetmap.org https://overpass-api.de https://overpass.openstreetmap.fr; img-src 'self' https://*.tile.openstreetmap.org data:; font-src 'self';">
+<link rel="stylesheet" href="vendor/leaflet/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=">
 <script id="themeScript">
 (function () {
   var KEY = 'hsl.themeMode';
@@ -156,6 +156,51 @@
   }
 
   window.RoadName = { label: label };
+})();
+</script>
+<script id="contactEmailScript">
+(function () {
+  var KEY = 'hsl.contactEmail';
+  var VALID = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  // Written in two pieces: the website deploy replaces the placeholder text on every line it
+  // appears, and it must only change the NOMINATIM_EMAIL line below, not this check.
+  var PLACEHOLDER = 'YOUR_EMAIL' + '_HERE';
+
+  // The contact email Nominatim asks every application to send. Each person enters their own;
+  // it stays on this device and goes only to Nominatim.
+  function create(storage, fallback) {
+    var memory = '';
+
+    function get() {
+      try {
+        var saved = storage.getItem(KEY);
+        return saved || '';
+      } catch (e) {
+        return memory;
+      }
+    }
+
+    function set(value) {
+      var email = String(value || '').trim();
+      if (email && !VALID.test(email)) { return false; }
+      memory = email;
+      try {
+        if (email) { storage.setItem(KEY, email); } else { storage.removeItem(KEY); }
+      } catch (e) { /* kept for this session only */ }
+      return true;
+    }
+
+    // The saved email, else the website build's own email (never the placeholder), else none.
+    function effective() {
+      var saved = get();
+      if (saved) { return saved; }
+      return fallback && fallback !== PLACEHOLDER && VALID.test(fallback) ? fallback : '';
+    }
+
+    return { get: get, set: set, effective: effective };
+  }
+
+  window.ContactEmail = { create: create };
 })();
 </script>
 <script id="resumeScript">
@@ -912,6 +957,16 @@
       </div>
     </div>
   </div>
+  <div class="card">
+    <div class="card-label">Map lookups</div>
+    <div class="tp-form">
+      <label for="contactEmail">Your contact email (optional)</label>
+      <input id="contactEmail" type="email" inputmode="email" autocomplete="email" autocapitalize="none" spellcheck="false" placeholder="name@example.com">
+      <div id="contactEmailMsg" class="tp-note" hidden></div>
+      <div class="tp-hint">The road, county and city lookups use free OpenStreetMap services, which ask each app user to identify themselves. Your email is stored only on this device and sent only to OpenStreetMap&rsquo;s Nominatim service with those lookups. Leave it empty if you prefer.</div>
+    </div>
+  </div>
+
   <div class="interval-row">
     <label for="intervalInput">Auto-refresh</label>
     <input type="number" id="intervalInput" min="1" max="60" value="5">
@@ -960,15 +1015,38 @@
   </div>
 </section>
 
-<footer>WX0MIK &nbsp;&middot;&nbsp; Ham Spotter Locator &nbsp;&middot;&nbsp; OpenStreetMap / Nominatim / Overpass &nbsp;&middot;&nbsp; <a href="https://github.com/MikeWills/HamSpotterLocator" target="_blank" style="color:#A0AEC0;">GitHub</a> &nbsp;&middot;&nbsp; v1.26 (2026-12-04)</footer>
+<footer>WX0MIK &nbsp;&middot;&nbsp; Ham Spotter Locator &nbsp;&middot;&nbsp; OpenStreetMap / Nominatim / Overpass &nbsp;&middot;&nbsp; <a href="https://github.com/MikeWills/HamSpotterLocator" target="_blank" style="color:#A0AEC0;">GitHub</a> &nbsp;&middot;&nbsp; v1.28 (2026-12-04)</footer>
 
 <script>
 // =====================================================
 // CONFIGURATION — edit these values
 // =====================================================
 let intervalMinutes = 5;                        // Auto-refresh interval in minutes
-const NOMINATIM_EMAIL    = 'YOUR_EMAIL_HERE';  // Replace with your email or set via NOMINATIM_EMAIL GitHub secret
+const NOMINATIM_EMAIL    = 'YOUR_EMAIL_HERE';  // The website build injects a real address (NOMINATIM_EMAIL secret); in the app each user sets their own in Settings
 // =====================================================
+
+// The contact email sent to Nominatim: the one saved in Settings, else the website build's own.
+const contactEmail = ContactEmail.create((() => { try { return window.localStorage; } catch (e) { return null; } })(), NOMINATIM_EMAIL);
+
+function nominatimEmail() {
+  const email = contactEmail.effective();
+  return email ? '&email=' + encodeURIComponent(email) : '';
+}
+
+(function bindContactEmail() {
+  const input = document.getElementById('contactEmail');
+  const message = document.getElementById('contactEmailMsg');
+  if (!input || !message) return;
+  input.value = contactEmail.get();
+  input.addEventListener('change', () => {
+    const ok = contactEmail.set(input.value);
+    if (ok) input.value = contactEmail.get();
+    message.textContent = ok
+      ? (input.value ? 'Saved' : 'Cleared')
+      : 'Enter a valid email address, for example name@example.com';
+    message.hidden = false;
+  });
+})();
 
 let lastLat = null, lastLon = null, nominatimTimer = null;
 let lastErrorMsg = '';
@@ -1109,7 +1187,7 @@ function scheduleLookupRetry() {
 async function fetchNominatim(lat, lon) {
   setRefreshBusy(true);
   try {
-    const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lon}&zoom=17&addressdetails=1&extratags=1&email=${encodeURIComponent(NOMINATIM_EMAIL)}`;
+    const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lon}&zoom=17&addressdetails=1&extratags=1${nominatimEmail()}`;
     const res = await fetch(url, { headers: { 'Accept-Language': 'en' } });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
@@ -1242,7 +1320,7 @@ function haversineMiles(lat1, lon1, lat2, lon2) {
 // Backup for the nearest city: the town-level address from Nominatim (no distance or direction).
 async function fetchApproxTown(lat, lon) {
   try {
-    const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lon}&zoom=10&addressdetails=1&email=${encodeURIComponent(NOMINATIM_EMAIL)}`;
+    const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lon}&zoom=10&addressdetails=1${nominatimEmail()}`;
     const res = await fetch(url, { headers: { 'Accept-Language': 'en' } });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const addr = (await res.json()).address || {};
@@ -1830,6 +1908,6 @@ ResumeRefresh.create(window, document, {
   }
 })();
 </script>
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous"></script>
+<script src="vendor/leaflet/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="></script>
 </body>
 </html>

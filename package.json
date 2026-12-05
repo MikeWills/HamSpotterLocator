@@ -4,7 +4,7 @@
   "description": "Ham Spotter Locator native Android app shell",
   "scripts": {
     "test": "node --test --test-timeout=60000 tests/",
-    "build:web": "node -e \"const fs=require('fs');fs.rmSync('www',{recursive:true,force:true});fs.mkdirSync('www');['index.html','icon.png'].forEach(f=>fs.copyFileSync(f,'www/'+f))\"",
+    "build:web": "node -e \"const fs=require('fs');fs.rmSync('www',{recursive:true,force:true});fs.mkdirSync('www');['index.html','icon.png'].forEach(f=>fs.copyFileSync(f,'www/'+f));fs.cpSync('vendor','www/vendor',{recursive:true})\"",
     "sync": "npm run build:web && cap sync android"
   },
   "repository": {

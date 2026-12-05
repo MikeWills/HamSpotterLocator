@@ -29,7 +29,7 @@ function load(url = 'https://tracker.test/') {
   return { w, doc, $, main: doc.querySelector('main') };
 }
 
-const tick = () => new Promise((resolve) => setTimeout(resolve, 150));
+const tick = () => new Promise((resolve) => setTimeout(resolve, 600));
 
 // ---- what lives where ------------------------------------------------------------------
 
