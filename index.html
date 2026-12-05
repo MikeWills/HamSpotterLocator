@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <title>Ham Spotter Locator</title>
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://unpkg.com; style-src 'self' 'unsafe-inline' https://unpkg.com; connect-src https://nominatim.openstreetmap.org https://overpass-api.de; img-src 'self' https://*.tile.openstreetmap.org data:; font-src 'self';">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://unpkg.com; style-src 'self' 'unsafe-inline' https://unpkg.com; connect-src https://nominatim.openstreetmap.org https://overpass-api.de https://overpass.openstreetmap.fr; img-src 'self' https://*.tile.openstreetmap.org data:; font-src 'self';">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="anonymous">
 <script id="themeScript">
 (function () {
@@ -131,6 +131,31 @@
   }
 
   window.FixFeed = { create: create };
+})();
+</script>
+<script id="roadNameScript">
+(function () {
+  // Route numbers look like I 35, US 169, MN 22, CR 90, CSAH 8 (letters, then a number).
+  var ROUTE = /^([A-Z]{1,4})[\s-]*(\d+[A-Z]?)$/;
+
+  function routes(ref) {
+    if (!ref) { return []; }
+    return String(ref).split(';').map(function (part) {
+      var m = ROUTE.exec(part.trim().toUpperCase());
+      return m ? m[1] + ' ' + m[2] : null;
+    }).filter(Boolean);
+  }
+
+  // How a road is shown: its route number when it has one (spotters and nets say "County Road 90"
+  // or "MN 22", not the local street name), otherwise its name.
+  function label(tags) {
+    if (!tags) { return ''; }
+    var found = routes(tags.ref);
+    if (found.length) { return found.join(' / '); }
+    return String(tags.name || tags.ref || '').trim();
+  }
+
+  window.RoadName = { label: label };
 })();
 </script>
 <script id="resumeScript">
@@ -937,7 +962,7 @@
   </div>
 </section>
 
-<footer>WX0MIK &nbsp;&middot;&nbsp; Ham Spotter Locator &nbsp;&middot;&nbsp; OpenStreetMap / Nominatim / Overpass &nbsp;&middot;&nbsp; <a href="https://github.com/MikeWills/HamSpotterLocator" target="_blank" style="color:#A0AEC0;">GitHub</a> &nbsp;&middot;&nbsp; v1.22 (2026-12-04)</footer>
+<footer>WX0MIK &nbsp;&middot;&nbsp; Ham Spotter Locator &nbsp;&middot;&nbsp; OpenStreetMap / Nominatim / Overpass &nbsp;&middot;&nbsp; <a href="https://github.com/MikeWills/HamSpotterLocator" target="_blank" style="color:#A0AEC0;">GitHub</a> &nbsp;&middot;&nbsp; v1.25 (2026-12-04)</footer>
 
 <script>
 // =====================================================
@@ -1035,10 +1060,58 @@ function toMaidenhead(lat, lon) {
   return A[f1] + A[f2] + n1 + n2 + a[s1] + a[s2] + e1 + e2;
 }
 
+// The public Overpass servers are often busy (HTTP 502/429/504), so each query is tried a few
+// times with a growing pause before giving up.
+// Two independent servers with the same OpenStreetMap data: the main one and OSM France's.
+const OVERPASS_URLS = [
+  'https://overpass-api.de/api/interpreter',
+  'https://overpass.openstreetmap.fr/api/interpreter'
+];
+const OVERPASS_PAUSES_MS = [0, 1500, 4000];
+let overpassPreferred = 0;   // the server that answered last; tried first next time
+
+function pause(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+async function overpassPost(query) {
+  let lastError = new Error('Overpass unavailable');
+  for (let attempt = 0; attempt < OVERPASS_PAUSES_MS.length; attempt++) {
+    if (OVERPASS_PAUSES_MS[attempt]) await pause(OVERPASS_PAUSES_MS[attempt]);
+    const index = (overpassPreferred + attempt) % OVERPASS_URLS.length;
+    try {
+      const res = await fetch(OVERPASS_URLS[index], { method: 'POST', body: 'data=' + encodeURIComponent(query) });
+      if (!res.ok) throw new Error('Overpass HTTP ' + res.status);
+      const data = await res.json();
+      overpassPreferred = index;
+      return data;
+    } catch (e) {
+      lastError = e;
+    }
+  }
+  throw lastError;
+}
+
+// After a failed cross street lookup, try the whole lookup again later (a few times at most).
+const LOOKUP_RETRY_MS = 30000;
+const LOOKUP_RETRY_MAX = 3;
+let lookupRetries = 0;
+let lookupRetryTimer = null;
+
+function scheduleLookupRetry() {
+  if (lookupRetries >= LOOKUP_RETRY_MAX) return false;
+  lookupRetries++;
+  clearTimeout(lookupRetryTimer);
+  lookupRetryTimer = setTimeout(() => {
+    if (lastLat !== null) fetchNominatim(lastLat, lastLon);
+  }, LOOKUP_RETRY_MS);
+  return true;
+}
+
 async function fetchNominatim(lat, lon) {
   setRefreshBusy(true);
   try {
-    const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lon}&zoom=17&addressdetails=1&email=${encodeURIComponent(NOMINATIM_EMAIL)}`;
+    const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lon}&zoom=17&addressdetails=1&extratags=1&email=${encodeURIComponent(NOMINATIM_EMAIL)}`;
     const res = await fetch(url, { headers: { 'Accept-Language': 'en' } });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
@@ -1049,11 +1122,22 @@ async function fetchNominatim(lat, lon) {
     // Query nearby roads using Overpass to find a cross street
     let intersection = '';
     if (road) {
-      const crossStreet = await fetchCrossStreet(lat, lon, road);
-      if (crossStreet) {
-        intersection = road + ' & ' + crossStreet;
+      // Nominatim may know the route number of the road it found; Overpass confirms it below.
+      const seed = data.category === 'highway' && data.extratags
+        ? RoadName.label({ name: road, ref: data.extratags.ref })
+        : road;
+      const found = await fetchCrossStreet(lat, lon, road, seed);
+      if (found.cross) {
+        lookupRetries = 0;
+        intersection = found.roadLabel + ' & ' + found.cross;
+      } else if (found.failed) {
+        // The server was busy: say so, rather than implying there is no cross street.
+        intersection = found.roadLabel + (scheduleLookupRetry()
+          ? ' (cross street lookup failed, retrying)'
+          : ' (cross street lookup failed)');
       } else {
-        intersection = road + ' (cross street unavailable)';
+        lookupRetries = 0;
+        intersection = found.roadLabel + ' (no cross street found)';
       }
     } else {
       intersection = (data.display_name || '').split(',').slice(0, 2).join(', ').trim();
@@ -1073,16 +1157,18 @@ async function fetchNominatim(lat, lon) {
     document.getElementById('city').textContent = 'Locating\u2026';
     document.getElementById('cityDist').textContent = '';
 
-    fetchNearestPlace(lat, lon).then(place => {
+    fetchNearestPlace(lat, lon).then(async place => {
       if (place) {
         document.getElementById('city').textContent = place.name;
         const dir = bearing(place.lat, place.lon, lat, lon);
         document.getElementById('cityDist').textContent =
           place.dist.toFixed(1) + ' mi ' + dir + ' of ' + place.name;
-      } else {
-        document.getElementById('city').textContent = 'Unknown';
-        document.getElementById('cityDist').textContent = '';
+        return;
       }
+      // Overpass failed or found nothing: fall back to the town in the address lookup.
+      const town = await fetchApproxTown(lat, lon);
+      document.getElementById('city').textContent = town || 'Unknown';
+      document.getElementById('cityDist').textContent = town ? 'Approximate: distance unavailable' : '';
     });
 
     lastUpdateTime = new Date();
@@ -1098,7 +1184,10 @@ async function fetchNominatim(lat, lon) {
   }
 }
 
-async function fetchCrossStreet(lat, lon, nearestRoad) {
+// Returns { cross, roadLabel, failed }: the cross street (or null), how to show the road we are on,
+// and whether the lookup failed (server busy) rather than finding nothing.
+// Roads are shown by route number (CR 90, MN 22) when they have one; see RoadName.
+async function fetchCrossStreet(lat, lon, nearestRoad, seedLabel) {
   // Start tight for dense urban areas; expand for suburban/rural until a cross street is found
   const radii = [100, 200, 400]; // metres: ~330ft, ~660ft, ~¼ mile
   // Lower rank = more significant road; prefer primary/secondary over residential
@@ -1106,6 +1195,7 @@ async function fetchCrossStreet(lat, lon, nearestRoad) {
     motorway: 1, trunk: 2, primary: 3, secondary: 4, tertiary: 5,
     unclassified: 6, residential: 7, living_street: 8, service: 9
   };
+  let roadLabel = seedLabel || nearestRoad;
   for (const radius of radii) {
     const query = `[out:json][timeout:10];
 (
@@ -1114,29 +1204,32 @@ async function fetchCrossStreet(lat, lon, nearestRoad) {
 );
 out tags;`;
     try {
-      const res = await fetch('https://overpass-api.de/api/interpreter', {
-        method: 'POST',
-        body: 'data=' + encodeURIComponent(query)
-      });
-      if (!res.ok) throw new Error('Overpass HTTP ' + res.status);
-      const data = await res.json();
-      // Keep best (lowest) rank per unique road name
+      const data = await overpassPost(query);
+      const elements = data.elements || [];
+      // The road we are on: a segment with the same name that carries a route number wins.
+      for (const el of elements) {
+        if (el.tags.name === nearestRoad) {
+          const own = RoadName.label(el.tags);
+          if (own && own !== nearestRoad) { roadLabel = own; break; }
+        }
+      }
+      // Keep best (lowest) rank per unique road label
       const roadMap = {};
-      for (const el of (data.elements || [])) {
-        const name = el.tags.name || el.tags.ref || '';
-        if (!name || name === nearestRoad) continue;
+      for (const el of elements) {
+        const name = RoadName.label(el.tags);
+        if (!name || name === roadLabel || el.tags.name === nearestRoad) continue;
         const rank = highwayRank[el.tags.highway] ?? 10;
         if (!(name in roadMap) || rank < roadMap[name]) roadMap[name] = rank;
       }
       const sorted = Object.entries(roadMap).sort((a, b) => a[1] - b[1]);
-      if (sorted.length) return sorted[0][0];
+      if (sorted.length) return { cross: sorted[0][0], roadLabel };
       // Nothing found at this radius — try the next one
     } catch(e) {
       console.error('Overpass cross street:', e);
-      return null;
+      return { cross: null, roadLabel, failed: true };
     }
   }
-  return null;
+  return { cross: null, roadLabel, failed: false };
 }
 
 function haversineMiles(lat1, lon1, lat2, lon2) {
@@ -1149,6 +1242,20 @@ function haversineMiles(lat1, lon1, lat2, lon2) {
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
+// Backup for the nearest city: the town-level address from Nominatim (no distance or direction).
+async function fetchApproxTown(lat, lon) {
+  try {
+    const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lon}&zoom=10&addressdetails=1&email=${encodeURIComponent(NOMINATIM_EMAIL)}`;
+    const res = await fetch(url, { headers: { 'Accept-Language': 'en' } });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const addr = (await res.json()).address || {};
+    return addr.city || addr.town || addr.village || addr.hamlet || addr.municipality || '';
+  } catch (e) {
+    console.error('Approximate town:', e);
+    return '';
+  }
+}
+
 async function fetchNearestPlace(lat, lon) {
   // Exclude locality — OSM uses it for subdivisions/neighborhoods, not actual towns
   const query = `[out:json][timeout:15];
@@ -1157,12 +1264,7 @@ out body;`;
   // Weight by place type so a city 5 mi away ranks above a hamlet 0.5 mi away
   const typePriority = { city: 0.2, town: 0.4, village: 0.7, hamlet: 1.0 };
   try {
-    const res = await fetch('https://overpass-api.de/api/interpreter', {
-      method: 'POST',
-      body: 'data=' + encodeURIComponent(query)
-    });
-    if (!res.ok) throw new Error('Overpass HTTP ' + res.status);
-    const data = await res.json();
+    const data = await overpassPost(query);
     const places = (data.elements || []).filter(el => el.tags && el.tags.name);
     if (!places.length) return null;
     places.forEach(p => {
