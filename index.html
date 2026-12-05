@@ -769,6 +769,7 @@
     /* Full-width rows */
     main > .error-banner,
     main > #trackerPanel,
+    main > #tpBar,
     main > .card-primary,
     main > .updated-row { grid-column: 1 / -1; }
     /* Buttons: refresh + What3Words take two columns, the map button the third */
@@ -780,6 +781,17 @@
 
   /* ---- Native app: broadcast panel (hidden on the normal website) ---- */
   .tp-card[hidden] { display: none; }
+  /* The big button sits in a bar pinned to the bottom of the screen, clear of the gesture area. */
+  .tp-bar {
+    position: sticky;
+    bottom: 0;
+    z-index: 5;
+    margin: 0 -12px -24px;
+    padding: 10px 12px calc(12px + env(safe-area-inset-bottom));
+    background: #F0F4F8;
+    border-top: 1px solid #D5DCE4;
+  }
+  .tp-bar[hidden] { display: none; }
   .tp-toggle {
     width: 100%;
     min-height: 72px;
@@ -927,6 +939,7 @@
   html[data-theme="dark"] .tp-save { background: #2F5FB0; }
   html[data-theme="dark"] .btn-w3w { background: #A3203F; }
   html[data-theme="dark"] .btn-map { background: #343A44; }
+  html[data-theme="dark"] .tp-bar { background: #16191E; border-top-color: #3A4049; }
   html[data-theme="dark"] .tp-toggle { background: #343A44; color: #F1F3F5; }
   html[data-theme="dark"] .tp-toggle.on { background: #A02828; color: #fff; }
   html[data-theme="dark"] .tp-switches { border-color: #3A404A; }
@@ -972,7 +985,6 @@
   <section id="trackerPanel" class="card tp-card" hidden>
     <details id="tpCollapse" open>
     <summary class="card-label tp-collapse-summary" style="color:#C62828;">&#x1F4E1; Broadcast my position <span id="tpSummary" class="tp-summary">&#x25CB; OFF</span></summary>
-    <button id="tpToggle" class="tp-toggle" type="button" aria-pressed="false">BROADCAST OFF &mdash; tap to start</button>
     <div id="tpServices" class="tp-status tp-services" aria-live="polite">Sending to: APRS-IS</div>
     <div id="tpStatus" class="tp-status" aria-live="polite">Not broadcasting</div>
     <div id="tpSnStatus" class="tp-status" aria-live="polite">Spotter Network: off</div>
@@ -1037,6 +1049,11 @@
     <div id="map"></div>
     <button class="btn-map-close" onclick="toggleMap()" title="Close map">&#x2715;</button>
   </div>
+
+  <!-- The big broadcast button: pinned to the bottom of the screen, shown only in the native app. -->
+  <section id="tpBar" class="tp-bar" hidden>
+    <button id="tpToggle" class="tp-toggle" type="button" aria-pressed="false">BROADCAST OFF &mdash; tap to start</button>
+  </section>
 
 </main>
 
@@ -1157,7 +1174,7 @@
   </div>
 </section>
 
-<footer>WX0MIK &nbsp;&middot;&nbsp; Ham Spotter Locator &nbsp;&middot;&nbsp; OpenStreetMap / Nominatim / Overpass &nbsp;&middot;&nbsp; <a href="https://github.com/MikeWills/HamSpotterLocator" target="_blank" style="color:#A0AEC0;">GitHub</a> &nbsp;&middot;&nbsp; v1.31 (2026-12-04)</footer>
+<footer>WX0MIK &nbsp;&middot;&nbsp; Ham Spotter Locator &nbsp;&middot;&nbsp; OpenStreetMap / Nominatim / Overpass &nbsp;&middot;&nbsp; <a href="https://github.com/MikeWills/HamSpotterLocator" target="_blank" style="color:#A0AEC0;">GitHub</a> &nbsp;&middot;&nbsp; v1.32 (2026-12-04)</footer>
 
 <script>
 // =====================================================
@@ -2171,6 +2188,8 @@ ResumeRefresh.create(window, document, {
       render({ status: {} });
     }).then(function () {
       panel.hidden = false;
+      var bottomBar = $('tpBar');
+      if (bottomBar) { bottomBar.hidden = false; }
       var settingsBody = $('tpSettings');
       if (settingsBody) { settingsBody.hidden = false; }
     });
@@ -2184,6 +2203,8 @@ ResumeRefresh.create(window, document, {
     doc.getElementById('tpToggle').disabled = true;
     doc.getElementById('tpSave').disabled = true;
     doc.getElementById('trackerPanel').hidden = false;
+    var bar = doc.getElementById('tpBar');
+    if (bar) { bar.hidden = false; }
     return Promise.resolve();
   }
 

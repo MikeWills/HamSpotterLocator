@@ -17,7 +17,9 @@ afterEach(() => {
 
 const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
 // The broadcast bar (main screen) and the settings screen are separate sections of the page.
-const barSection = (html.match(/<section id="trackerPanel"[\s\S]*?<\/section>/) || [])[0];
+const topSection = (html.match(/<section id="trackerPanel"[\s\S]*?<\/section>/) || [])[0];
+const toggleSection = (html.match(/<section id="tpBar"[\s\S]*?<\/section>/) || [])[0];
+const barSection = topSection && toggleSection ? topSection + toggleSection : undefined;
 const settingsSection = (html.match(/<section id="settingsView"[\s\S]*?<\/section>/) || [])[0];
 const section = barSection && settingsSection ? barSection + settingsSection : undefined;
 const script = (html.match(/<script id="trackerPanelScript">([\s\S]*?)<\/script>/) || [])[1];
@@ -733,7 +735,7 @@ test('the panel can be collapsed and starts open', async () => {
   const body = $('tpCollapse');
   assert.equal(body.tagName, 'DETAILS');
   assert.equal(body.open, true);
-  assert.ok($('tpToggle').closest('#tpCollapse'), 'the big toggle lives inside the collapsible part');
+  assert.equal($('tpToggle').closest('#tpCollapse'), null, 'the big toggle is always visible, outside the collapsible part');
 });
 
 test('the collapsed summary line shows the broadcast state', async () => {
@@ -861,4 +863,35 @@ test('coming back to the foreground reads the state at once', async () => {
   w.document.dispatchEvent(new w.Event('visibilitychange'));
   await tick();
   assert.equal(plugin.calls.filter((c) => c[0] === 'getState').length, before + 1);
+});
+
+// ---- the big button lives in the bottom bar --------------------------------
+
+test('the bottom bar is revealed together with the top panel', async () => {
+  const { $ } = await ready();
+  assert.equal($('trackerPanel').hidden, false);
+  assert.equal($('tpBar').hidden, false);
+});
+
+test('the bottom bar stays hidden outside the native app', () => {
+  const w = load();
+  assert.equal(w.document.getElementById('tpBar').hidden, true);
+});
+
+test('the bottom bar is also revealed, with a disabled button, when the plugin is missing', async () => {
+  const dom = new JSDOM(`<!DOCTYPE html><html><body>${section}</body></html>`, { runScripts: 'outside-only' });
+  const w = dom.window;
+  openWindows.push(w);
+  w.Capacitor = { isNativePlatform: () => true, Plugins: {} };
+  w.eval(script);
+  await w.TrackerPanel.ready;
+  assert.equal(w.document.getElementById('tpBar').hidden, false);
+  assert.equal(w.document.getElementById('tpToggle').disabled, true);
+});
+
+test('the top indicator and the bottom button both follow the broadcast state', async () => {
+  const { $ } = await ready({ status: { running: true } });
+  assert.match($('tpSummary').textContent, /BROADCASTING/);
+  assert.match($('tpToggle').textContent, /BROADCASTING/);
+  assert.equal($('tpToggle').getAttribute('aria-pressed'), 'true');
 });
