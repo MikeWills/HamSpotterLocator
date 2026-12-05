@@ -36,6 +36,7 @@ function loadPage({ failures = 0, alwaysFail = false, failHosts = [] } = {}) {
       w.navigator.geolocation = { getCurrentPosition() {} };
       const realSetTimeout = w.setTimeout.bind(w);
       w.setTimeout = (fn, ms, ...args) => {
+        if (ms === 5000) return 0;   // the county wait: never fires here, the tests wait for the lookups
         if (ms >= 20000) {
           state.longTimers.push({ fn, ms });
           return 0;
@@ -52,11 +53,14 @@ function loadPage({ failures = 0, alwaysFail = false, failHosts = [] } = {}) {
         state.overpassCalls++;
         const host = new URL(String(url)).host;
         state.hosts.push(host);
-        if (alwaysFail || state.overpassCalls <= failures || failHosts.includes(host)) {
+        const body = init && init.body ? decodeURIComponent(String(init.body)) : '';
+        const isCross = body.includes('way(around');
+        // The city and cross street lookups run in parallel, so `failures` counts the cross street ones.
+        if (isCross) state.crossCalls = (state.crossCalls || 0) + 1;
+        if (alwaysFail || (isCross && state.crossCalls <= failures) || failHosts.includes(host)) {
           return { ok: false, status: 502, json: async () => { throw new Error('not json'); } };
         }
-        const body = init && init.body ? decodeURIComponent(String(init.body)) : '';
-        if (body.includes('way(around')) return json({ elements: WAYS.map((tags) => ({ tags })) });
+        if (isCross) return json({ elements: WAYS.map((tags) => ({ tags })) });
         return json({ elements: [] });
       };
     },

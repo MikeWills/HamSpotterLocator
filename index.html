@@ -203,6 +203,120 @@
   window.ContactEmail = { create: create };
 })();
 </script>
+<script id="timingScript">
+(function () {
+  var KEY = 'hsl.timing';
+  var MAX = 60;
+
+  function median(values) {
+    var v = values.filter(function (x) { return typeof x === 'number'; }).sort(function (a, b) { return a - b; });
+    if (!v.length) { return null; }
+    var mid = Math.floor(v.length / 2);
+    return v.length % 2 ? v[mid] : Math.round((v[mid - 1] + v[mid]) / 2);
+  }
+
+  // Times how long the app takes to show coordinates, city, cross street and county, per app
+  // version, so a later tweak can be compared with an earlier one. Kept on this device only, and
+  // holds no coordinates. A null step means it had not finished when the county was shown.
+  function create(opts) {
+    var now = opts.now;
+    var storage = opts.storage;
+    var log = opts.log || function () {};
+    var version = opts.version || '';
+    var onChange = opts.onChange || function () {};
+    var opened = false;
+    var list = load();
+
+    function load() {
+      try {
+        var raw = storage.getItem(KEY);
+        var parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed : [];
+      } catch (e) {
+        return [];
+      }
+    }
+
+    function add(entry) {
+      list.push(entry);
+      if (list.length > MAX) { list = list.slice(list.length - MAX); }
+      try { storage.setItem(KEY, JSON.stringify(list)); } catch (e) { /* kept for this session only */ }
+      onChange();
+    }
+
+    function show(ms) { return ms === null || ms === undefined ? '-' : ms + 'ms'; }
+
+    function lookup() {
+      var start = now();
+      var marks = {};
+      var finished = false;
+      var cancelled = false;
+      function value(name) { return name in marks ? marks[name] : null; }
+      return {
+        mark: function (name) {
+          if (!(name in marks)) { marks[name] = Math.round(now() - start); }
+        },
+        cancel: function () { cancelled = true; },
+        end: function (extra) {
+          if (finished || cancelled) { return; }
+          finished = true;
+          var retries = extra && typeof extra.retries === 'number' ? extra.retries : 0;
+          add({
+            type: 'lookup', v: version, at: Date.now(),
+            address: value('address'), city: value('city'), cross: value('cross'), county: value('county'),
+            retries: retries
+          });
+          log('[timing] ' + version + ' address=' + show(value('address')) + ' city=' + show(value('city')) +
+            ' cross=' + show(value('cross')) + ' county=' + show(value('county')) + ' retries=' + retries);
+        }
+      };
+    }
+
+    function markOpen() {
+      if (opened) { return; }
+      opened = true;
+      var coords = Math.round(now());
+      add({ type: 'open', v: version, at: Date.now(), coords: coords });
+      log('[timing] ' + version + ' open coords=' + coords + 'ms');
+    }
+
+    function byVersion() {
+      var groups = {};
+      var lastIndex = {};
+      list.forEach(function (entry, i) {
+        var g = groups[entry.v] || (groups[entry.v] = { opens: [], lookups: [] });
+        (entry.type === 'open' ? g.opens : g.lookups).push(entry);
+        lastIndex[entry.v] = i;
+      });
+      return Object.keys(groups)
+        .sort(function (a, b) { return lastIndex[b] - lastIndex[a]; })
+        .map(function (v) {
+          var g = groups[v];
+          function col(name) { return median(g.lookups.map(function (e) { return e[name]; })); }
+          return {
+            version: v,
+            n: g.lookups.length,
+            open: median(g.opens.map(function (e) { return e.coords; })),
+            address: col('address'), city: col('city'), cross: col('cross'), county: col('county')
+          };
+        });
+    }
+
+    function clear() {
+      list = [];
+      try { storage.removeItem(KEY); } catch (e) { /* ignore */ }
+      onChange();
+    }
+
+    return {
+      lookup: lookup, markOpen: markOpen, byVersion: byVersion, clear: clear,
+      entries: function () { return list.slice(); }
+    };
+  }
+
+  window.Timing = { create: create };
+})();
+</script>
 <script id="resumeScript">
 (function () {
   var STALE_MS = 15000;  // a position younger than this is fresh enough
@@ -721,6 +835,9 @@
   .tp-switch input:checked::after { transform: translateX(20px); }
   .tp-switch input:disabled { opacity: 0.5; }
   .tp-switch input:disabled + span { opacity: 0.55; }
+  .timing-list { font-size: 14px; line-height: 1.5; }
+  .timing-list div { padding: 4px 0; border-bottom: 1px solid #E2E8F0; }
+  html[data-theme="dark"] .timing-list div { border-bottom-color: #3A4049; }
   .tp-hint { font-size: 13px; color: #718096; line-height: 1.4; margin-top: 4px; }
   .tp-sn-who { font-size: 15px; font-weight: 600; color: #2D3748; }
   .tp-link { background: none; border: none; color: #1565C0; font-size: 14px; font-weight: 700; cursor: pointer; padding: 6px 0; }
@@ -981,6 +1098,13 @@
     <button type="button" class="theme-btn" data-theme-choice="auto" aria-pressed="true">Match device</button>
   </div>
 
+  <div class="card">
+    <div class="card-label">Timing</div>
+    <div id="timingList" class="timing-list"></div>
+    <div class="tp-hint">How long details take to appear, as the middle value of recent runs for each app version. A dash means it had not finished when the county was shown. Stored only on this device, with no positions.</div>
+    <button type="button" id="timingClear" class="btn-set" style="margin-top:8px;">Clear timings</button>
+  </div>
+
   <div class="card tp-help-card">
     <details id="tpHelp" class="tp-details tp-help">
       <summary>Help</summary>
@@ -1015,7 +1139,7 @@
   </div>
 </section>
 
-<footer>WX0MIK &nbsp;&middot;&nbsp; Ham Spotter Locator &nbsp;&middot;&nbsp; OpenStreetMap / Nominatim / Overpass &nbsp;&middot;&nbsp; <a href="https://github.com/MikeWills/HamSpotterLocator" target="_blank" style="color:#A0AEC0;">GitHub</a> &nbsp;&middot;&nbsp; v1.28 (2026-12-04)</footer>
+<footer>WX0MIK &nbsp;&middot;&nbsp; Ham Spotter Locator &nbsp;&middot;&nbsp; OpenStreetMap / Nominatim / Overpass &nbsp;&middot;&nbsp; <a href="https://github.com/MikeWills/HamSpotterLocator" target="_blank" style="color:#A0AEC0;">GitHub</a> &nbsp;&middot;&nbsp; v1.30 (2026-12-04)</footer>
 
 <script>
 // =====================================================
@@ -1032,6 +1156,38 @@ function nominatimEmail() {
   const email = contactEmail.effective();
   return email ? '&email=' + encodeURIComponent(email) : '';
 }
+
+// Timing of the lookups, kept per app version (see the Timing card in Settings).
+const timing = Timing.create({
+  now: () => performance.now(),
+  storage: (() => { try { return window.localStorage; } catch (e) { return null; } })(),
+  log: line => console.log(line),
+  version: ((document.querySelector('footer') || {}).textContent || '').match(/v\d+\.\d+/)?.[0] || '',
+  onChange: () => renderTiming()
+});
+
+function renderTiming() {
+  const box = document.getElementById('timingList');
+  if (!box) return;
+  const secs = ms => ms === null || ms === undefined ? '\u2013' : (ms / 1000).toFixed(1) + ' s';
+  const groups = timing.byVersion();
+  box.textContent = '';
+  if (!groups.length) {
+    box.textContent = 'No timings yet. Open the app and wait for the details to fill in.';
+    return;
+  }
+  groups.forEach(g => {
+    const row = document.createElement('div');
+    row.textContent = g.version + ' \u00B7 ' + g.n + ' lookups \u00B7 open ' + secs(g.open) +
+      ' \u00B7 city ' + secs(g.city) + ' \u00B7 cross ' + secs(g.cross) + ' \u00B7 county ' + secs(g.county);
+    box.appendChild(row);
+  });
+}
+renderTiming();
+(() => {
+  const clear = document.getElementById('timingClear');
+  if (clear) clear.addEventListener('click', () => timing.clear());
+})();
 
 (function bindContactEmail() {
   const input = document.getElementById('contactEmail');
@@ -1087,6 +1243,7 @@ function formatTime(d) {
 // Shows coordinates, grid square and the map only (no lookups).
 function showFix(pos) {
   const { latitude: lat, longitude: lon, accuracy: acc } = pos.coords;
+  timing.markOpen();   // only the first call counts
   document.getElementById('lat').textContent = lat.toFixed(6);
   document.getElementById('lon').textContent = lon.toFixed(6);
   document.getElementById('accuracy').textContent = '\u00B1 ' + Math.round(acc) + ' m';
@@ -1101,9 +1258,10 @@ function onPosition(pos) {
   const { latitude: lat, longitude: lon } = pos.coords;
   showFix(pos);
   clearTimeout(nominatimTimer);
+  // Later fixes wait a second so a burst of fixes makes one lookup; the first one goes at once.
   nominatimTimer = setTimeout(() => {
     fetchNominatim(lat, lon);
-  }, 1000);
+  }, lastUpdateTime ? 1000 : 0);
 }
 
 function onError(err) {
@@ -1144,6 +1302,7 @@ const OVERPASS_URLS = [
   'https://overpass.openstreetmap.fr/api/interpreter'
 ];
 const OVERPASS_PAUSES_MS = [0, 1500, 4000];
+let overpassFailures = 0;   // failed Overpass attempts so far, for the timing log
 let overpassPreferred = 0;   // the server that answered last; tried first next time
 
 function pause(ms) {
@@ -1162,6 +1321,7 @@ async function overpassPost(query) {
       overpassPreferred = index;
       return data;
     } catch (e) {
+      overpassFailures++;
       lastError = e;
     }
   }
@@ -1184,73 +1344,117 @@ function scheduleLookupRetry() {
   return true;
 }
 
+// Details fill in the order a spotter needs them: the city with distance and direction (read to
+// the NWS) first, then the cross streets, then county and state. The city lookup needs only the
+// fix, so it starts at once; the cross streets start when the address lookup names the road.
+// County and state are held until both have finished, or COUNTY_WAIT_MS has passed.
+const COUNTY_WAIT_MS = 5000;
+let lookupSeq = 0;
+
+// Fills the city line. Newer lookups win: an older answer arriving late is ignored.
+async function lookupCity(lat, lon, isCurrent, run) {
+  let place = null;
+  try {
+    place = await fetchNearestPlace(lat, lon);
+  } catch (e) {
+    console.error('Nearest place:', e);
+  }
+  if (!isCurrent()) return;
+  if (place) {
+    document.getElementById('city').textContent = place.name;
+    const dir = bearing(place.lat, place.lon, lat, lon);
+    document.getElementById('cityDist').textContent =
+      place.dist.toFixed(1) + ' mi ' + dir + ' of ' + place.name;
+    run.mark('city');
+    return;
+  }
+  // Overpass failed or found nothing: fall back to the town in the address lookup.
+  const town = await fetchApproxTown(lat, lon);
+  if (!isCurrent()) return;
+  document.getElementById('city').textContent = town || 'Unknown';
+  document.getElementById('cityDist').textContent = town ? 'Approximate: distance unavailable' : '';
+  run.mark('city');
+}
+
+// Fills the cross street line once the road is known.
+async function lookupCross(lat, lon, road, seed, isCurrent, run) {
+  const found = await fetchCrossStreet(lat, lon, road, seed);
+  if (!isCurrent()) return;
+  let intersection;
+  if (found.cross) {
+    lookupRetries = 0;
+    intersection = found.roadLabel + ' & ' + found.cross;
+  } else if (found.failed) {
+    // The server was busy: say so, rather than implying there is no cross street.
+    intersection = found.roadLabel + (scheduleLookupRetry()
+      ? ' (cross street lookup failed, retrying)'
+      : ' (cross street lookup failed)');
+  } else {
+    lookupRetries = 0;
+    intersection = found.roadLabel + ' (no cross street found)';
+  }
+  document.getElementById('intersection').textContent = intersection;
+  run.mark('cross');
+}
+
 async function fetchNominatim(lat, lon) {
+  const seq = ++lookupSeq;
+  const isCurrent = () => seq === lookupSeq;
+  const run = timing.lookup();
+  const failuresBefore = overpassFailures;
   setRefreshBusy(true);
   try {
+    document.getElementById('city').textContent = 'Locating\u2026';
+    document.getElementById('cityDist').textContent = '';
+    const cityTask = lookupCity(lat, lon, isCurrent, run);   // starts now, in parallel
+
     const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lon}&zoom=17&addressdetails=1&extratags=1${nominatimEmail()}`;
     const res = await fetch(url, { headers: { 'Accept-Language': 'en' } });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
+    if (!isCurrent()) { run.cancel(); return; }
+    run.mark('address');
     const addr = data.address || {};
 
     const road = addr.road || addr.pedestrian || addr.path || addr.highway || '';
 
-    // Query nearby roads using Overpass to find a cross street
-    let intersection = '';
+    let crossTask = Promise.resolve();
     if (road) {
-      // Nominatim may know the route number of the road it found; Overpass confirms it below.
+      // Nominatim may know the route number of the road it found; Overpass confirms it.
       const seed = data.category === 'highway' && data.extratags
         ? RoadName.label({ name: road, ref: data.extratags.ref })
         : road;
-      const found = await fetchCrossStreet(lat, lon, road, seed);
-      if (found.cross) {
-        lookupRetries = 0;
-        intersection = found.roadLabel + ' & ' + found.cross;
-      } else if (found.failed) {
-        // The server was busy: say so, rather than implying there is no cross street.
-        intersection = found.roadLabel + (scheduleLookupRetry()
-          ? ' (cross street lookup failed, retrying)'
-          : ' (cross street lookup failed)');
-      } else {
-        lookupRetries = 0;
-        intersection = found.roadLabel + ' (no cross street found)';
-      }
+      crossTask = lookupCross(lat, lon, road, seed, isCurrent, run);
     } else {
-      intersection = (data.display_name || '').split(',').slice(0, 2).join(', ').trim();
+      const name = (data.display_name || '').split(',').slice(0, 2).join(', ').trim();
+      if (name) {
+        document.getElementById('intersection').textContent = name;
+      } else {
+        document.getElementById('intersection').innerHTML = '<span class="placeholder">Road data unavailable</span>';
+      }
     }
 
-    if (intersection) {
-      document.getElementById('intersection').textContent = intersection;
-    } else {
-      document.getElementById('intersection').innerHTML = '<span class="placeholder">Road data unavailable</span>';
-    }
+    // County and state come last: wait for the city and cross street, but not for long.
+    let waitTimer;
+    const limit = new Promise(resolve => { waitTimer = setTimeout(resolve, COUNTY_WAIT_MS); });
+    await Promise.race([Promise.all([cityTask, crossTask]), limit]);
+    clearTimeout(waitTimer);
+    if (!isCurrent()) { run.cancel(); return; }
 
     const county = addr.county || addr.state_district || '';
     const state  = addr.state || '';
     document.getElementById('county').textContent = county || 'Unknown county';
     document.getElementById('state').textContent = state;
-    document.getElementById('city').textContent = 'Locating\u2026';
-    document.getElementById('cityDist').textContent = '';
-
-    fetchNearestPlace(lat, lon).then(async place => {
-      if (place) {
-        document.getElementById('city').textContent = place.name;
-        const dir = bearing(place.lat, place.lon, lat, lon);
-        document.getElementById('cityDist').textContent =
-          place.dist.toFixed(1) + ' mi ' + dir + ' of ' + place.name;
-        return;
-      }
-      // Overpass failed or found nothing: fall back to the town in the address lookup.
-      const town = await fetchApproxTown(lat, lon);
-      document.getElementById('city').textContent = town || 'Unknown';
-      document.getElementById('cityDist').textContent = town ? 'Approximate: distance unavailable' : '';
-    });
+    run.mark('county');
+    run.end({ retries: overpassFailures - failuresBefore });
 
     lastUpdateTime = new Date();
     setUpdatedRow();
     setStatus('active', 'LIVE');
   } catch(e) {
     console.error('Nominatim:', e);
+    run.cancel();
+    if (!isCurrent()) return;
     showError('Lookup failed \u2014 ' + (e.message || 'check connection'));
     document.getElementById('intersection').innerHTML =
       '<span class="placeholder">Lookup failed \u2014 check connection</span>';
@@ -1476,9 +1680,10 @@ if (!navigator.geolocation) {
   showError('Geolocation is not supported by this browser.');
 } else {
   setStatus('loading', 'ACQUIRING');
+  // On opening, a fix up to a minute old is fine: show it at once; the refresh timer follows.
   navigator.geolocation.getCurrentPosition(onPosition, onError, {
     enableHighAccuracy: true,
-    maximumAge: 0,
+    maximumAge: 60000,
     timeout: 15000
   });
   startAutoRefresh();
