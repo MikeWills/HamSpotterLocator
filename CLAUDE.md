@@ -4,7 +4,7 @@
 A mobile-optimized single-page web app for SKYWARN storm spotters to report their GPS position. All code lives in a single `index.html` file.
 
 ## Native always-on app (Android built, iOS planned)
-Background tracking to APRS-IS and Spotter Network from `android/` (Capacitor shell + Java service). Status, decisions, architecture, verified API notes: `docs/native-app-plan.md`.
+Background tracking to APRS-IS and Spotter Network from `android/` (Capacitor shell + Java service). Status, decisions, architecture, verified API notes: `docs/native-app-plan.md`. iOS plan (Swift port, build-without-a-Mac, risks): `docs/ios-plan.md`.
 Tests: `npm test` (panel) and `cd android && ./gradlew :app:testDebugUnitTest` (Java). New repo-root files must be added to the `deploy.yml` rsync excludes.
 
 ## Deployment

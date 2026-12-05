@@ -92,7 +92,7 @@ Not verified (the tests so far only sent `elev`, `mph` and `dir` as 0):
 
 - TCP to `rotate.aprs2.net:14580`. First line `user CALL-SSID pass PASSCODE vers HamSpotter 0.1`,
   then wait for `# logresp CALL verified`. The packet is sent only if verified.
-- Live result, seen on aprs.fi: `WX0MIK-2>APZHSL,TCPIP*,qAC,T2SPAIN2:!4407.58N/09401.80W>SKYWARN spotter`.
+- Live result, seen on aprs.fi: `WX0MIK-2>APZHSL,TCPIP*,qAC,T2SPAIN2:!DDMM.mmN/DDDMM.mmW>SKYWARN spotter`.
   The `qAC` hop shows the server accepted the login. `TCPIP*` is an accepted path, and
   `APZHSL` (experimental tocall) is accepted.
 - The rotate hands out a different server each time, so the server name in the path changes.
@@ -128,8 +128,9 @@ index.html (panel)  <-- Capacitor bridge -->  TrackerPlugin (UI process)
    Acceptance met: a real packet reached aprs.fi. Overnight acceptance not yet met (see above).
 2. **Spotter Network.** Code and tests done (client, login, switches, status). **Open:** log in
    with the real account on the phone and confirm our marker appears in a radar app.
-3. **iOS (2 to 3 days).** "Always" permission, background modes, TestFlight
-   (Apple Developer account is $99/year). Not started.
+3. **iOS (about 5 to 7 working days, was estimated 2 to 3).** Planned in detail in
+   [ios-plan.md](ios-plan.md): needs macOS/Xcode (build machine decision), an Apple Developer
+   account, and a measured background-location strategy before the port. Not started.
 4. **Field test.** Screen off for an hour or more while switching between radar and NWS Chat,
    then a long drive. Measure real battery drain. Set the app to unrestricted battery on Samsung.
 
